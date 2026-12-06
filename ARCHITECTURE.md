@@ -46,49 +46,50 @@ These come from Cloudflare's post [Building an evidence-grounded agentic securit
 Three Workers, split by privilege. Only one of them can reach the Cloudflare API, and it is not the one that calls the model.
 
 ```mermaid
+---
+config:
+  flowchart:
+    wrappingWidth: 400
+---
 flowchart TB
-    subgraph triggers["Triggers"]
-        N["Notifications webhook<br/>alerts · Threat Events"]
-        Z["Analyst<br/>Zero Wire form"]
-        C["Cron Triggers<br/>weekly review · daily upkeep"]
-    end
+    N["Notifications webhook<br/>alerts · Threat Events"]
+    Z["Analyst<br/>Zero Wire form"]
+    C["Cron Triggers<br/>weekly review<br/>daily upkeep"]
     P["Security engineer<br/>signed in with Access"]
 
     subgraph gw["secops-gateway · public behind Access · no API token"]
-        I["intake<br/>verifies source, opens case"]
+        I["intake<br/>verifies source<br/>opens case"]
         U["UI<br/>evidence, exact request, diff<br/>signs each decision"]
     end
 
     subgraph orch["secops-orchestrator · private · no secrets"]
-        direction LR
-        S1["1 collect"] --> S2["2 analyze"] --> S3["3 validate"] --> S4["4 propose<br/>+ dry run"] --> S5["5 signed<br/>approval"] --> S6["6 apply<br/>in Log"] --> S7["7 promote<br/>or roll back"]
+        W["SecOpsCase Workflow<br/>1 collect<br/>2 analyze<br/>3 validate<br/>4 propose + dry run<br/>5 signed approval<br/>6 apply in Log<br/>7 promote or roll back"]
     end
-    AI["Workers AI via AI Gateway<br/>evidence in, claims out<br/>no tools, no network"]
-    D1[("D1<br/>cases · evidence index<br/>proposals · approvals · audit")]
-    R2[("R2<br/>evidence, never overwritten")]
+    AI["Workers AI<br/>via AI Gateway<br/>evidence in, claims out<br/>no tools, no network"]
+    D1[("D1<br/>cases · evidence index<br/>proposals · approvals<br/>audit")]
+    R2[("R2<br/>evidence,<br/>never overwritten")]
 
     subgraph br["secops-cf-api · private · holds the tokens"]
         RD["fixed reads<br/>read token"]
         DR["dryRun()<br/>?dry_run=true"]
-        AP["apply()<br/>verifies the signed approval"]
-        LK[("ZoneChangeLock<br/>Durable Object per zone")]
+        AP["apply()<br/>verifies the<br/>signed approval"]
+        LK[("ZoneChangeLock<br/>Durable Object<br/>per zone")]
     end
-    API["Cloudflare API<br/>Rulesets · GraphQL · Intel · Cloudforce One"]
+    API["Cloudflare API<br/>Rulesets · GraphQL<br/>Intel · Cloudforce One"]
     ZW["Radar Zero Wire<br/>JSON Feed"]
 
     N --> I
     Z --> I
     C --> I
     P --> U
-    I -- "openCase() RPC" --> orch
-    U -- "decide() RPC" --> S5
-    S2 <--> AI
-    orch --- D1
-    orch --- R2
-    S1 -- "RPC" --> RD
-    S4 -- "RPC" --> DR
-    S6 -- "RPC" --> AP
-    S7 -- "RPC" --> AP
+    I -- "openCase() RPC" --> W
+    U -- "decide() RPC" --> W
+    W <-- "2 analyze" --> AI
+    W --- D1
+    W --- R2
+    W -- "1 collect" --> RD
+    W -- "4 dry run" --> DR
+    W -- "6 apply · 7 promote<br/>or roll back" --> AP
     AP --- LK
     RD --> API
     RD --> ZW
@@ -113,7 +114,7 @@ The orchestrator and the broker have no routes or custom domains, and both set `
 
 1. **The tokens live in another Worker.** Cloudflare API tokens are secrets of the broker only. The orchestrator, where every model call happens, has no secret bindings, so its environment holds nothing to leak.
 2. **The model has no tools.** One file, [`analyze/model.ts`](workers/orchestrator/src/analyze/model.ts), calls a model. Text goes in, JSON comes out, with no function calling, no `fetch` and no MCP. A successful prompt injection can only produce a wrong answer, and validation drops wrong answers.
-3. **Prompts contain evidence, nothing else.** The model sees each item's ID, source, status and redacted summary ([`toFacts`](workers/orchestrator/src/evidence-store.ts)), never `env`, headers or the raw response. [`redact.ts`](workers/orchestrator/src/redact.ts) strips credential-shaped values before anything is stored. AI Gateway logs every prompt, which is one more reason a prompt must never hold a secret.
+3. **Prompts contain evidence, nothing else.** The model sees each item's ID, source, status and redacted summary ([`toFacts`](workers/orchestrator/src/evidence-store.ts)), never `env`, headers or the raw response. The case context it gets ([`caseContext`](workers/orchestrator/src/analyze/index.ts)) is the case ID, trigger, zone ID, window and CVE ID or alert name: never who opened the case, and never the alert's free text. A test pins this. [`redact.ts`](workers/orchestrator/src/redact.ts) strips credential-shaped values before anything is stored. AI Gateway logs every prompt, which is one more reason a prompt must never hold a secret.
 4. **The answer is data, not commands.** [`validate.ts`](workers/orchestrator/src/validate.ts) parses the output against a schema, checks every citation and allow-lists every classification. The model may suggest a template, but code checks each parameter against the cited evidence and renders the rule.
 5. **Every write needs a human signature.** The gateway signs each decision with HMAC-SHA256. The signature covers the case, the proposal, the stage, the decision, the approver, an expiry and the SHA-256 of the exact request the engineer reviewed. The broker verifies it and recomputes the hash before it writes. The orchestrator never holds the key, so it can neither forge an approval nor change a request after approval.
 
@@ -244,7 +245,9 @@ workers/gateway/src/
   intake/webhook.ts     the Notifications webhook, alert-payload.ts parses it
   intake/zero-wire.ts   the analyst form
   intake/schedule.ts    the weekly and daily Cron Triggers
-  ui/                   server-rendered HTML, no JavaScript; approvals.ts signs decisions
+  ui/                   server-rendered HTML, no JavaScript; approvals.ts signs decisions,
+                        cases.ts (search, filters, paging), case-detail.ts (outcome, next steps, live
+                        progress), links.ts (dashboard and docs links), glossary.ts
 workers/orchestrator/src/
   index.ts              Cases RPC: openCase, getCase, listCases, getEvidence, decide, openExpiryCases, reconcileOpenCases
   workflow.ts           SecOpsCase: the order of stages, nothing else
@@ -281,6 +284,7 @@ To read the code in the order a case runs it: [`intake/webhook.ts`](workers/gate
 - **The broker owns the API budget.** The Cloudflare API allows [1,200 requests per five minutes per user](https://developers.cloudflare.com/fundamentals/api/reference/limits/). Security events are one GraphQL request per case. HTTP 429 and 5xx become retryable errors, and Workflow retries back off exponentially.
 - **Reads are bounded.** Windows are at most 7 days, API responses at most 4 MiB, read as a stream with the limit enforced while reading.
 - **Changes serialize per zone, not globally.** Each zone has its own Durable Object.
+- **The case list stays fast as it grows.** It is keyset-paged on `(created_at, id)` in both directions, never by offset; status, zone and trigger filters have their own indexes; and the match count stops at 10,000, so a list view never counts an unbounded table. Free-text search matches case and zone ID prefixes and any part of the reference or the opener; past a few hundred thousand cases, move it to an FTS5 table.
 
 **Debugging**
 

@@ -225,6 +225,13 @@ describe("source rules", () => {
 		for (const file of src("broker")) expect(code(file), rel(file)).not.toMatch(/method:\s*["'](PUT|DELETE)["']/);
 	});
 
+	it("links the UI to the Workflow the orchestrator declares", () => {
+		const linked = /export const WORKFLOW_NAME = "([^"]+)"/.exec(code(join(root, "workers/gateway/src/ui/links.ts")))?.[1];
+		const declared = /exports\.workflow\(\{\s*name:\s*"([^"]+)"/.exec(code(join(root, "workers/orchestrator/cloudflare.config.ts")))?.[1];
+		expect(linked).toBeDefined();
+		expect(linked).toBe(declared);
+	});
+
 	it("ships an example for every secret, and commits no real .dev.vars", () => {
 		for (const [key, secrets] of [
 			["broker", ["CF_READ_TOKEN", "CF_WRITE_TOKEN", "APPROVAL_KEY"]],

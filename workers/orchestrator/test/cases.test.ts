@@ -3,7 +3,7 @@
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { CASES_METHODS, HARNESS_PREFIX, type CaseParams, type CaseStatus, type Proposal } from "@secops/shared";
-import { closeCase, expiredRules, getCaseRow, insertCase, insertProposal, setApplied, setDryRun, setStatus } from "../src/cases.ts";
+import { closeCase, expiredRules, getCaseRow, insertCase, insertProposal, saveFinding, setApplied, setDryRun, setStatus } from "../src/cases.ts";
 import { storeItem } from "../src/evidence-store.ts";
 import { cases, newZone, openInput, TEST_APPROVAL_KEY } from "./helpers.ts";
 import { APPROVAL_TTL_MS, signApproval, type Approval } from "@secops/shared";
@@ -94,7 +94,7 @@ describe("Cases RPC", () => {
 		expect(view?.raw).toContain('"authorization":"[redacted]"');
 		expect(view?.item).not.toHaveProperty("caseId");
 		expect(await cases().getEvidence(params.caseId, 1, "ev-missing")).toBeNull();
-		expect((await cases().listCases({ limit: 500 })).some((c) => c.id === params.caseId)).toBe(true);
+		expect((await cases().listCases({ zoneId: params.zoneId })).cases.some((c) => c.id === params.caseId)).toBe(true);
 		expect(await cases().getCase("not-a-uuid")).toBeNull();
 	});
 
@@ -177,17 +177,75 @@ describe("expiry selection", () => {
 });
 
 describe("listCases", () => {
-	it("pages newest first by the last case ID of the previous page", async () => {
-		for (let i = 0; i < 3; i++) await seed("open");
-		const first = await cases().listCases({ limit: 2 });
-		const second = await cases().listCases({ limit: 2, before: first[1]!.id });
-		expect(first).toHaveLength(2);
-		expect(second.length).toBeGreaterThan(0);
-		expect(second.map((c) => c.id)).not.toContain(first[0]!.id);
-		expect(second.map((c) => c.id)).not.toContain(first[1]!.id);
-		const all = [...first, ...second];
-		for (let i = 1; i < all.length; i++) expect(all[i - 1]!.createdAt >= all[i]!.createdAt).toBe(true);
-		expect(await cases().listCases({ before: "not-a-case" })).toEqual([]);
+	/** Cases in one zone, one second apart, oldest first. */
+	async function zoneOf(n: number, overrides: (i: number) => Partial<CaseParams> = () => ({})) {
+		const zoneId = newZone();
+		const ids: string[] = [];
+		const base = Date.now() - 3_600_000;
+		for (let i = 0; i < n; i++) {
+			const params: CaseParams = { ...openInput(zoneId), caseId: crypto.randomUUID(), ...overrides(i) };
+			await insertCase(env.DB, params, base + i * 1000);
+			ids.push(params.caseId);
+		}
+		return { zoneId, ids };
+	}
+
+	it("pages newest first, older and back newer, by keyset cursors", async () => {
+		const { zoneId, ids } = await zoneOf(5);
+		const newest = [...ids].reverse();
+		const first = await cases().listCases({ zoneId, limit: 2 });
+		expect(first.cases.map((c) => c.id)).toEqual(newest.slice(0, 2));
+		expect(first).toMatchObject({ total: 5, totalCapped: false, newer: null, older: newest[1] });
+		const second = await cases().listCases({ zoneId, limit: 2, before: first.older! });
+		expect(second.cases.map((c) => c.id)).toEqual(newest.slice(2, 4));
+		expect(second.newer).toBe(newest[2]);
+		const third = await cases().listCases({ zoneId, limit: 2, before: second.older! });
+		expect(third.cases.map((c) => c.id)).toEqual(newest.slice(4));
+		expect(third.older).toBeNull();
+		// Back to newer pages: the same rows, in the same newest-first order.
+		const back = await cases().listCases({ zoneId, limit: 2, after: third.newer! });
+		expect(back.cases.map((c) => c.id)).toEqual(newest.slice(2, 4));
+		const top = await cases().listCases({ zoneId, limit: 2, after: back.newer! });
+		expect(top.cases.map((c) => c.id)).toEqual(newest.slice(0, 2));
+		expect(top.newer).toBeNull();
+		expect(top.older).toBe(newest[1]);
+	});
+
+	it("filters by status group, status, trigger, classification and free text", async () => {
+		const { zoneId, ids } = await zoneOf(4, (i) => ({ ref: i === 0 ? "zero-wire:CVE-2026-55555" : `alert-${i}`, openedBy: i === 1 ? "carol@example.com" : "system" }));
+		await setStatus(env.DB, ids[1]!, "awaiting_approval", Date.now());
+		await setStatus(env.DB, ids[2]!, "analyzing", Date.now());
+		await closeCase(env.DB, ids[3]!, "report_only", "test", Date.now());
+		await saveFinding(env.DB, ids[3]!, { classification: "automated_scanning", claims: [], evidenceIds: [], template: null, parameters: {}, recommendedBy: null, candidates: [] }, Date.now());
+		const list = async (q: Record<string, unknown>) =>
+			(await cases().listCases({ zoneId, ...q })).cases.map((c) => c.id).sort();
+		expect(await list({ status: "active" })).toEqual([ids[0], ids[1], ids[2]].sort());
+		expect(await list({ status: "awaiting_decision" })).toEqual([ids[1]]);
+		expect(await list({ status: "closed", outcome: "report_only" })).toEqual([ids[3]]);
+		expect(await list({ classification: "automated_scanning" })).toEqual([ids[3]]);
+		expect((await cases().listCases({ zoneId })).cases.find((c) => c.id === ids[3])?.classification).toBe("automated_scanning");
+		expect(await list({ trigger: "zero_wire" })).toEqual([]);
+		expect(await list({ q: "cve-2026-55555" })).toEqual([ids[0]]);
+		expect(await list({ q: "CAROL@" })).toEqual([ids[1]]);
+		expect(await list({ q: ids[2]!.slice(0, 8) })).toEqual([ids[2]]);
+		// LIKE wildcards in the search are literal characters.
+		expect(await list({ q: "%" })).toEqual([]);
+		expect(await list({ q: "alert_" })).toEqual([]);
+		// A malformed filter is dropped, a malformed cursor lists nothing.
+		expect(await list({ status: "nope", trigger: "x" })).toHaveLength(4);
+		expect((await cases().listCases({ before: "not-a-case" })).cases).toEqual([]);
+		expect((await cases().listCases({ after: "1 OR 1=1" })).cases).toEqual([]);
+	});
+
+	it("returns the plan the Workflow runs, so the gateway can show progress", async () => {
+		const { params } = await seed("collecting", { trigger: "zero_wire", ref: "zero-wire:CVE-2026-1111", zeroWire: { cveId: "CVE-2026-1111", briefingUrl: "https://radar.cloudflare.com/zero-wire/x" } });
+		const view = (await cases().getCase(params.caseId))!;
+		expect(view.workflowInstanceId).toBeNull();
+		expect(view.plan?.collectors.map((c) => c.name)).toEqual(["security-events", "traffic-baseline", "rules", "intel", "threat-events", "zero-wire", "zero-wire-rules"]);
+		expect(view.plan?.collectors.find((c) => c.name === "rules")?.evidenceIds).toEqual(["ev-rules-custom", "ev-rules-ratelimit", "ev-rules-managed"]);
+		expect(view.plan?.specialists).toEqual(["traffic", "configuration", "intelligence", "exposure"]);
+		const expiry = await seed("collecting", { trigger: "expiry", ref: `expire:${crypto.randomUUID()}` });
+		expect((await cases().getCase(expiry.params.caseId))!.plan).toEqual({ collectors: [{ name: "rules", evidenceIds: ["ev-rules-custom", "ev-rules-ratelimit", "ev-rules-managed"] }], specialists: [] });
 	});
 });
 

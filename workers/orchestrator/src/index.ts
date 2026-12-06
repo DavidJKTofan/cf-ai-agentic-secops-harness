@@ -8,8 +8,10 @@ import {
 	isUuid,
 	log,
 	type Approval,
+	normalizeCaseListQuery,
+	type CaseListPage,
+	type CaseListQuery,
 	type CaseParams,
-	type CaseSummary,
 	type CaseView,
 	type CasesRpc,
 	type DecideResult,
@@ -38,6 +40,7 @@ import {
 	staleOpenCases,
 } from "./cases.ts";
 import { getItem, readRaw } from "./evidence-store.ts";
+import { casePlan } from "./plan.ts";
 
 export { SecOpsCase } from "./workflow.ts";
 
@@ -97,13 +100,19 @@ export default class Cases extends WorkerEntrypoint<Env> implements CasesRpc {
 	}
 
 	async getCase(caseId: string): Promise<CaseView | null> {
-		return isUuid(caseId) ? caseView(this.env.DB, caseId) : null;
+		if (!isUuid(caseId)) return null;
+		const view = await caseView(this.env.DB, caseId);
+		return view ? { ...view, plan: casePlan(view) } : null;
 	}
 
-	async listCases(options: { limit?: number; before?: string } = {}): Promise<CaseSummary[]> {
-		const limit = Math.min(Math.max(Math.trunc(options.limit ?? 50) || 50, 1), 200);
-		if (options.before !== undefined && !isUuid(options.before)) return [];
-		return listCases(this.env.DB, limit, options.before);
+	async listCases(query: CaseListQuery = {}): Promise<CaseListPage> {
+		const raw = typeof query === "object" && query !== null ? (query as Record<string, unknown>) : {};
+		const { limit = 50, before, after, ...filter } = normalizeCaseListQuery(raw);
+		// A malformed cursor lists nothing rather than silently restarting at the newest page.
+		if ((raw.before !== undefined && before === undefined) || (raw.after !== undefined && raw.before === undefined && after === undefined)) {
+			return { cases: [], total: 0, totalCapped: false, older: null, newer: null };
+		}
+		return listCases(this.env.DB, limit, filter, { ...(before ? { before } : {}), ...(after ? { after } : {}) });
 	}
 
 	async getEvidence(caseId: string, packageVersion: number, evidenceId: string): Promise<EvidenceView | null> {

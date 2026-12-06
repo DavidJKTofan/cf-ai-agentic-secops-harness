@@ -7,7 +7,8 @@
 # Environment variables: the SECOPS_* build variables described in the README.
 #
 # Worker secrets (API tokens for the broker, APPROVAL_KEY, WEBHOOK_SECRET) are not set
-# here; set them once with `npx cf workers secrets update`.
+# here. `cf deploy` cannot create a Worker without them, so make the first deploy by hand
+# with secrets files (README, "Deploy with the cf CLI"); this workflow then keeps them.
 name: Deploy
 
 on:
@@ -48,6 +49,7 @@ jobs:
           SECOPS_MAX_CHANGES_PER_ZONE_PER_HOUR: ${{ vars.SECOPS_MAX_CHANGES_PER_ZONE_PER_HOUR }}
           SECOPS_AI_GATEWAY_ID: ${{ vars.SECOPS_AI_GATEWAY_ID }}
           SECOPS_AI_MODEL: ${{ vars.SECOPS_AI_MODEL }}
+          SECOPS_AI_REASONING_EFFORT: ${{ vars.SECOPS_AI_REASONING_EFFORT }}
           SECOPS_PROPOSALS_ENABLED: ${{ vars.SECOPS_PROPOSALS_ENABLED }}
           SECOPS_ALLOWED_TEMPLATES: ${{ vars.SECOPS_ALLOWED_TEMPLATES }}
           SECOPS_OBSERVATION_WINDOW: ${{ vars.SECOPS_OBSERVATION_WINDOW }}

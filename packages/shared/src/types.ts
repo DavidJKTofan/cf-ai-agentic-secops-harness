@@ -280,8 +280,59 @@ export interface CaseSummary {
 	outcome: CaseOutcome | null;
 	/** Why the case closed with this outcome. */
 	outcomeReason: string | null;
+	/** The finding's classification, once synthesis ran. */
+	classification: Classification | null;
 	createdAt: string;
 	closedAt: string | null;
+}
+
+/** Status filters beyond a single status: every case not closed, or every case waiting for a person. */
+export const CASE_STATUS_GROUPS = ["active", "awaiting_decision"] as const;
+export type CaseStatusFilter = CaseStatus | (typeof CASE_STATUS_GROUPS)[number];
+
+/** Statuses in which a person must decide before the Workflow continues. */
+export const AWAITING_DECISION: readonly CaseStatus[] = ["awaiting_approval", "awaiting_next_stage"];
+
+/** Search, filters and a keyset cursor for the case list. Every field is optional. */
+export interface CaseListQuery {
+	/** Page size, 1–200. */
+	limit?: number;
+	/** A case ID: list cases older than it (the next page). */
+	before?: string;
+	/** A case ID: list cases newer than it (the previous page). Ignored when `before` is set. */
+	after?: string;
+	/** Free text: a case ID or zone ID prefix, or part of the reference or the opener. */
+	q?: string;
+	status?: CaseStatusFilter;
+	trigger?: CaseTrigger;
+	outcome?: CaseOutcome;
+	classification?: Classification;
+	zoneId?: string;
+}
+
+/** One page of the case list, newest first. */
+export interface CaseListPage {
+	cases: CaseSummary[];
+	/** Cases matching the filters, counted up to `TOTAL_CAP`; `totalCapped` says the count stopped there. */
+	total: number;
+	totalCapped: boolean;
+	/** Cursor for the next (older) page, or null on the last page. */
+	older: string | null;
+	/** Cursor for the previous (newer) page, or null on the first page. */
+	newer: string | null;
+}
+
+/** Where the case list stops counting matches, so a count never scans an unbounded table. */
+export const CASE_LIST_TOTAL_CAP = 10_000;
+
+/**
+ * What the Workflow will run for this case: its collectors (each with the evidence IDs it
+ * writes; a collector that writes numbered items, like intel, lists its ID prefix) and its
+ * specialists, in order. Display only: the gateway shows progress against it.
+ */
+export interface CasePlan {
+	collectors: Array<{ name: string; evidenceIds: string[] }>;
+	specialists: string[];
 }
 
 export interface ApprovalRecord {
@@ -308,6 +359,10 @@ export interface AuditEvent {
 export interface CaseView extends CaseSummary {
 	window: CaseWindow;
 	zeroWire: ZeroWireInput | null;
+	/** The SecOpsCase Workflow instance running this case; null if it never started. */
+	workflowInstanceId: string | null;
+	/** Collectors and specialists this case runs, for progress. Absent from older orchestrators. */
+	plan?: CasePlan;
 	finding: Finding | null;
 	evidence: Array<Omit<EvidenceItem, "caseId">>;
 	analyses: ValidatedAnalysis[];

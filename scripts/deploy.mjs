@@ -9,9 +9,14 @@
 //   npm run deploy:dry-run   build and check each Worker; uploads nothing, needs no credentials
 //
 // Account-specific settings come from SECOPS_* environment variables at build time; see
-// the README. Secrets are never read or set here: set them with `cf workers secrets update`.
+// the README. Secrets are never read here. `cf deploy` refuses to create a Worker whose
+// declared secrets have no value, and secrets cannot be set before the Worker exists, so
+// for the first deploy point SECOPS_SECRETS_FILE_CF_API and SECOPS_SECRETS_FILE_GATEWAY at
+// dotenv files outside the repository: `cf deploy --secrets-file` uploads them with the
+// version. Later deploys keep the secrets; change them with `cf workers secrets update`.
 import { execFileSync } from "node:child_process";
-import { dirname, join, relative } from "node:path";
+import { existsSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -30,21 +35,33 @@ function run(command, args, dir) {
 
 const deploy = ["cf", "deploy", ...(dryRun ? ["--dry-run"] : [])];
 
-run("npx", deploy, "workers/cf-api");
+/** `cf deploy`, with `--secrets-file` when the named variable points at one (not in a dry run). */
+function deployArgs(variable) {
+	const file = process.env[variable]?.trim();
+	if (!file || dryRun) return deploy;
+	const path = resolve(file);
+	if (!existsSync(path)) {
+		console.error(`${variable} points at ${path}, which does not exist.`);
+		process.exit(1);
+	}
+	return [...deploy, "--secrets-file", path];
+}
+
+run("npx", deployArgs("SECOPS_SECRETS_FILE_CF_API"), "workers/cf-api");
 if (!dryRun) run("node", ["scripts/d1-migrate.mjs", "--if-exists"], "workers/orchestrator"); // schema before code
 run("npx", deploy, "workers/orchestrator");
 if (dryRun) console.log("\n▸ workers/orchestrator: would apply D1 migrations (node scripts/d1-migrate.mjs)");
 else run("node", ["scripts/d1-migrate.mjs"], "workers/orchestrator"); // first deploy: the database exists only now
-run("npx", deploy, "workers/gateway");
+run("npx", deployArgs("SECOPS_SECRETS_FILE_GATEWAY"), "workers/gateway");
 
 if (dryRun) {
 	console.log("\nDry run complete: all three Workers built and passed checks. Nothing was uploaded.");
 } else {
 	console.log(`
-Deployed. If you have not yet, set the secrets (you are prompted for each value):
+Deployed. The Workers keep their secrets across deploys; delete any secrets files you used.
+To change a secret (you are prompted for the value):
   npx cf workers secrets update CF_READ_TOKEN  --worker secops-cf-api
-  npx cf workers secrets update APPROVAL_KEY   --worker secops-cf-api
-  npx cf workers secrets update APPROVAL_KEY   --worker secops-gateway
+  npx cf workers secrets update APPROVAL_KEY   --worker secops-cf-api   (and secops-gateway: same value)
   npx cf workers secrets update WEBHOOK_SECRET --worker secops-gateway
-CF_WRITE_TOKEN is needed only once BROKER_MODE moves beyond read_only.`);
+CF_WRITE_TOKEN may stay empty until BROKER_MODE moves beyond read_only.`);
 }

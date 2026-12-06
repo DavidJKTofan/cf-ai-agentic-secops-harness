@@ -5,11 +5,14 @@ import type {
 	Approval,
 	ApprovalRecord,
 	AuditEvent,
+	CaseListPage,
 	CaseOutcome,
 	CaseParams,
 	CaseStatus,
+	CaseStatusFilter,
 	CaseSummary,
 	CaseTrigger,
+	Classification,
 	CaseView,
 	Finding,
 	Proposal,
@@ -18,6 +21,7 @@ import type {
 	TemplateId,
 	ValidatedAnalysis,
 } from "@secops/shared";
+import { CASE_LIST_TOTAL_CAP } from "@secops/shared";
 import { listItems } from "./evidence-store.ts";
 
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -125,7 +129,15 @@ export async function saveFinding(db: D1Database, caseId: string, finding: Findi
 	await db.prepare(`UPDATE cases SET finding_json = ?, updated_at = ? WHERE id = ?`).bind(JSON.stringify(finding), iso(now), caseId).run();
 }
 
-function toSummary(row: CaseRow): CaseSummary {
+/** The columns the case list reads: no input or finding JSON beyond the classification. */
+type SummaryRow = Pick<CaseRow, "id" | "zone_id" | "trigger" | "ref" | "opened_by" | "status" | "outcome" | "outcome_reason" | "created_at" | "closed_at"> & {
+	classification: Classification | null;
+};
+
+const SUMMARY_COLUMNS = `id, zone_id, trigger, ref, opened_by, status, outcome, outcome_reason, created_at, closed_at,
+	json_extract(finding_json, '$.classification') AS classification`;
+
+function toSummary(row: SummaryRow): CaseSummary {
 	return {
 		id: row.id,
 		zoneId: row.zone_id,
@@ -135,6 +147,7 @@ function toSummary(row: CaseRow): CaseSummary {
 		status: row.status,
 		outcome: row.outcome,
 		outcomeReason: row.outcome_reason,
+		classification: row.classification ?? null,
 		createdAt: row.created_at,
 		closedAt: row.closed_at,
 	};
@@ -149,19 +162,91 @@ export async function staleOpenCases(db: D1Database, updatedBefore: number, limi
 	return results;
 }
 
-/** Newest first, keyset-paged on (created_at, id): `before` is the last case ID of the previous page. */
-export async function listCases(db: D1Database, limit: number, before?: string): Promise<CaseSummary[]> {
-	const stmt =
-		before === undefined
-			? db.prepare(`SELECT * FROM cases ORDER BY created_at DESC, id DESC LIMIT ?`).bind(limit)
-			: db
-					.prepare(
-						`SELECT * FROM cases WHERE (created_at, id) < (SELECT created_at, id FROM cases WHERE id = ?)
-						 ORDER BY created_at DESC, id DESC LIMIT ?`,
-					)
-					.bind(before, limit);
-	const { results } = await stmt.all<CaseRow>();
-	return results.map(toSummary);
+/** A validated case-list query: the orchestrator's RPC entrypoint checks every field first. */
+export interface CaseListFilter {
+	q?: string;
+	status?: CaseStatusFilter;
+	trigger?: CaseTrigger;
+	outcome?: CaseOutcome;
+	classification?: Classification;
+	zoneId?: string;
+}
+
+/** Escapes LIKE wildcards, for use with ESCAPE '\\'. */
+const likeEscape = (value: string) => value.replace(/[\\%_]/g, (c) => `\\${c}`);
+
+/** The WHERE clause and its values for a filter. Every value is bound, never interpolated. */
+export function filterSql(filter: CaseListFilter): { where: string[]; binds: unknown[] } {
+	const where: string[] = [];
+	const binds: unknown[] = [];
+	if (filter.status === "active") where.push(`status != 'closed'`);
+	else if (filter.status === "awaiting_decision") where.push(`status IN ('awaiting_approval', 'awaiting_next_stage')`);
+	else if (filter.status) {
+		where.push(`status = ?`);
+		binds.push(filter.status);
+	}
+	for (const [column, value] of [
+		["trigger", filter.trigger],
+		["outcome", filter.outcome],
+		["zone_id", filter.zoneId],
+	] as const) {
+		if (value === undefined) continue;
+		where.push(`${column} = ?`);
+		binds.push(value);
+	}
+	if (filter.classification) {
+		where.push(`json_extract(finding_json, '$.classification') = ?`);
+		binds.push(filter.classification);
+	}
+	if (filter.q) {
+		// Case and zone IDs match by prefix; the reference and the opener anywhere. LIKE is case-insensitive for ASCII.
+		const term = likeEscape(filter.q);
+		where.push(`(id LIKE ? ESCAPE '\\' OR zone_id LIKE ? ESCAPE '\\' OR ref LIKE ? ESCAPE '\\' OR opened_by LIKE ? ESCAPE '\\')`);
+		binds.push(`${term}%`, `${term}%`, `%${term}%`, `%${term}%`);
+	}
+	return { where, binds };
+}
+
+/**
+ * Newest first, keyset-paged on (created_at, id): `before` lists the page older than that
+ * case, `after` the page newer than it. The total is counted up to CASE_LIST_TOTAL_CAP, so
+ * a list never counts an unbounded number of rows.
+ */
+export async function listCases(
+	db: D1Database,
+	limit: number,
+	filter: CaseListFilter = {},
+	cursor: { before?: string; after?: string } = {},
+): Promise<CaseListPage> {
+	const { where, binds } = filterSql(filter);
+	const conditions = [...where];
+	const values = [...binds];
+	const newerFirst = cursor.after === undefined || cursor.before !== undefined;
+	const pivot = cursor.before ?? cursor.after;
+	if (pivot !== undefined) {
+		conditions.push(`(created_at, id) ${newerFirst ? "<" : ">"} (SELECT created_at, id FROM cases WHERE id = ?)`);
+		values.push(pivot);
+	}
+	const clause = (c: string[]) => (c.length > 0 ? `WHERE ${c.join(" AND ")}` : "");
+	const order = newerFirst ? "DESC" : "ASC";
+	const [page, count] = await db.batch<SummaryRow | { n: number }>([
+		db.prepare(`SELECT ${SUMMARY_COLUMNS} FROM cases ${clause(conditions)} ORDER BY created_at ${order}, id ${order} LIMIT ?`).bind(...values, limit + 1),
+		db.prepare(`SELECT COUNT(*) AS n FROM (SELECT 1 FROM cases ${clause(where)} LIMIT ?)`).bind(...binds, CASE_LIST_TOTAL_CAP + 1),
+	]);
+	const rows = (page!.results as SummaryRow[]).slice(0, limit);
+	const more = page!.results.length > limit;
+	if (!newerFirst) rows.reverse();
+	const n = (count!.results[0] as { n: number } | undefined)?.n ?? 0;
+	const first = rows[0]?.id ?? null;
+	const last = rows.at(-1)?.id ?? null;
+	return {
+		cases: rows.map(toSummary),
+		total: Math.min(n, CASE_LIST_TOTAL_CAP),
+		totalCapped: n > CASE_LIST_TOTAL_CAP,
+		// Paging older from the newest page, or from any page reached by paging older.
+		older: newerFirst ? (more ? last : null) : last,
+		newer: newerFirst ? (pivot !== undefined ? first : null) : more ? first : null,
+	};
 }
 
 // ── Analyses ──────────────────────────────────────────────────────────────
@@ -438,11 +523,13 @@ export async function caseView(db: D1Database, caseId: string): Promise<CaseView
 		listAudit(db, caseId),
 	]);
 	const input = JSON.parse(row.input_json) as { zeroWire?: CaseView["zeroWire"] };
+	const finding = row.finding_json ? (JSON.parse(row.finding_json) as Finding) : null;
 	return {
-		...toSummary(row),
+		...toSummary({ ...row, classification: finding?.classification ?? null }),
 		window: { start: row.window_start, end: row.window_end },
 		zeroWire: input.zeroWire ?? null,
-		finding: row.finding_json ? (JSON.parse(row.finding_json) as Finding) : null,
+		workflowInstanceId: row.workflow_instance_id,
+		finding,
 		evidence: evidence.map(({ caseId: _caseId, ...item }) => item),
 		analyses,
 		proposals,

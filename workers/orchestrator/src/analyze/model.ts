@@ -33,6 +33,13 @@ export interface ChatMessage {
 }
 
 const MAX_OUTPUT_CHARS = 32 * 1024;
+/** Reasoning models (DeepSeek V4.1, GLM 5.3) count their reasoning against this budget, not just the answer. */
+const MAX_TOKENS = 8192;
+
+export interface ModelOptions {
+	/** Sent as `reasoning_effort` when set; empty leaves the model's default. Only for models that take it. */
+	reasoningEffort?: string;
+}
 
 export const RULES = `Rules you must follow:
 - Output one JSON object that matches the schema. No prose, no Markdown.
@@ -68,8 +75,10 @@ export function buildMessages(specialist: SpecialistDefinition, input: ModelInpu
 	];
 }
 
+/** The answer: `response` from Workers AI models, `choices[0].message.content` from OpenAI-compatible ones. */
 function extractText(response: unknown): string {
-	const value = (response as { response?: unknown } | null)?.response ?? response;
+	const r = response as { response?: unknown; choices?: Array<{ message?: { content?: unknown } }> } | null;
+	const value = r?.response ?? r?.choices?.[0]?.message?.content ?? response;
 	const text = typeof value === "string" ? value : JSON.stringify(value ?? null);
 	return text.slice(0, MAX_OUTPUT_CHARS);
 }
@@ -81,6 +90,7 @@ export async function callModel(
 	model: string,
 	specialist: SpecialistDefinition,
 	input: ModelInput,
+	options: ModelOptions = {},
 ): Promise<string> {
 	const response = await ai.run(
 		model,
@@ -88,7 +98,8 @@ export async function callModel(
 			messages: buildMessages(specialist, input),
 			response_format: { type: "json_schema", json_schema: SPECIALIST_JSON_SCHEMA },
 			temperature: 0,
-			max_tokens: 2048,
+			max_tokens: MAX_TOKENS,
+			...(options.reasoningEffort ? { reasoning_effort: options.reasoningEffort } : {}),
 		},
 		{ gateway: { id: gatewayId, metadata: { caseId: input.context.caseId, specialist: specialist.name } } },
 	);

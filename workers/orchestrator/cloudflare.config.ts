@@ -39,6 +39,8 @@ export default defineConfig({
 			AI_GATEWAY_ID: bindings.text(setting("SECOPS_AI_GATEWAY_ID", "secops")),
 			// Must support JSON Mode: https://developers.cloudflare.com/workers-ai/features/json-mode/
 			AI_MODEL: bindings.text(setting("SECOPS_AI_MODEL", "@cf/meta/llama-3.3-70b-instruct-fp8-fast")),
+			// reasoning_effort for reasoning models (DeepSeek V4.1, GLM 5.3), for example "low". Empty: the model's default.
+			AI_REASONING_EFFORT: bindings.text(setting("SECOPS_AI_REASONING_EFFORT", "")),
 			PROPOSALS_ENABLED: bindings.text(setting("SECOPS_PROPOSALS_ENABLED", "false")),
 			// Comma-separated template IDs, for example "T1_ratelimit_fingerprint_path". Empty: none.
 			ALLOWED_TEMPLATES: bindings.text(setting("SECOPS_ALLOWED_TEMPLATES", "")),

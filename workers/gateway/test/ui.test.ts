@@ -1,12 +1,14 @@
 // The approval UI: what the approver sees, that attacker-influenced text is escaped,
 // and the headers that keep the page inert. Also the Zero Wire form.
 import { describe, expect, it } from "vitest";
-import { CASES_METHODS } from "@secops/shared";
+import { CASES_METHODS, type CaseView, type EvidenceItem } from "@secops/shared";
 import { contentSecurityPolicy } from "../src/security-headers.ts";
 import { TEAM } from "./bindings.ts";
 import { lineDiff } from "../src/ui/diff.ts";
 import { escapeHtml, html } from "../src/ui/html.ts";
-import { fake, form, newZone, openCalls, request, seeded } from "./helpers.ts";
+import { isTrustedUrl, linkContext, linkify, workflowInstanceUrl } from "../src/ui/links.ts";
+import { caseView, fake, form, newZone, openCalls, request, seeded } from "./helpers.ts";
+import { outcomeSummary } from "../src/ui/next-steps.ts";
 
 /** The policy for the test team domain (TEAM_DOMAIN in test/bindings.ts). */
 const CSP = contentSecurityPolicy(TEAM);
@@ -47,6 +49,8 @@ describe("case page", () => {
 		const response = await request(`/cases/${view.id}`);
 		const page = await response.text();
 		expect(page).not.toMatch(/<script|<img|onerror=alert\(1\)>/i);
+		// style-src 'self' blocks inline style attributes, so the UI uses none.
+		expect(page).not.toMatch(/\sstyle=/i);
 		expect(page).toContain("&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;");
 		expect(response.headers.get("Content-Security-Policy")).toBe(CSP);
 	});
@@ -72,6 +76,92 @@ describe("case page", () => {
 		expect(page).toContain('<span class="del">-   &quot;action&quot;: &quot;log&quot;,</span>');
 	});
 
+	it("follows a running case live, and never reloads while it waits for a decision", async () => {
+		const { view } = await seeded({
+			status: "analyzing",
+			finding: null,
+			proposals: [],
+			pending: [],
+			plan: { collectors: [{ name: "security-events", evidenceIds: ["ev-security-events"] }, { name: "intel", evidenceIds: ["ev-intel"] }], specialists: ["traffic", "intelligence"] },
+		});
+		const page = await (await request(`/cases/${view.id}`)).text();
+		expect(page).toContain('<meta http-equiv="refresh" content="4">');
+		expect(page).toContain("Investigation in progress");
+		expect(page).toContain("Specialists are analyzing the evidence");
+		expect(page).toContain("The <strong>intelligence</strong> specialist is analyzing");
+		expect(page).toContain('class="spinner"');
+		expect(page).toMatch(/<progress class="bar" max="100" value="75"/);
+		const waiting = await seeded();
+		const decision = await (await request(`/cases/${waiting.view.id}`)).text();
+		expect(decision).not.toContain('http-equiv="refresh"');
+		expect(decision).toContain("Your decision is needed");
+	});
+
+	it("shows the outcome and next steps, with Workflow, dashboard and briefing links that open in a new tab", async () => {
+		const briefingUrl = "https://radar.cloudflare.com/zero-wire/nginx2root";
+		const { view } = await seeded({
+			trigger: "zero_wire",
+			ref: "zero-wire:CVE-2026-123007",
+			zeroWire: { cveId: "CVE-2026-123007", briefingUrl },
+			status: "closed",
+			outcome: "report_only",
+			outcomeReason: 'proposals are disabled (PROPOSALS_ENABLED is not "true")',
+			closedAt: new Date().toISOString(),
+			proposals: [],
+			pending: [],
+			finding: { classification: "insufficient_evidence", claims: [], evidenceIds: [], template: null, parameters: {}, recommendedBy: null, candidates: [] },
+		});
+		const page = await (await request(`/cases/${view.id}`)).text();
+		expect(page).toContain("Report only: nothing was changed");
+		expect(page).toContain("<h3>Next steps</h3>");
+		expect(page).toContain("no confirmed attack");
+		expect(page).toContain("enabling proposals would not change this case");
+		expect(page).toContain(`href="https://dash.cloudflare.com/?to=/:account/workers/workflows/secops-case/instance/${view.id}" target="_blank" rel="noopener noreferrer"`);
+		expect(page).toContain('href="https://dash.cloudflare.com/?to=/:account/:zone/security/analytics"');
+		expect(page).toContain(`href="${briefingUrl}" target="_blank" rel="noopener noreferrer"`);
+		// The not-checked item becomes a step that says where to check it by hand.
+		expect(page).toMatch(/Check <a href="\/cases\/[0-9a-f-]+\/evidence\/1\/ev-intel"><code>ev-intel<\/code><\/a> by hand/);
+		expect(page).not.toContain('http-equiv="refresh"');
+	});
+
+	it("groups many not-checked items and rejected specialists into one step each, reasons grouped", async () => {
+		const base = await caseView();
+		const policy = "collector failed: BrokerError: [E_POLICY] zone is not in MANAGED_ZONES";
+		const item = (id: string, source: EvidenceItem["source"], reason: string): CaseView["evidence"][number] => ({ ...base.evidence[1]!, id, source, reason, status: "not_checked" });
+		const rejected = (specialist: string) => ({ ...base.analyses[0]!, specialist, claims: [], rejected: "no checked evidence for this specialist; the model was not called" });
+		const view: CaseView = {
+			...base,
+			status: "closed",
+			outcome: "insufficient_evidence",
+			finding: null,
+			evidence: [item("ev-security-events", "security_analytics", policy), item("ev-traffic-baseline", "traffic_analytics", policy), item("ev-rules-custom", "rulesets_api", policy), item("ev-intel", "intel", "no security events to enrich")],
+			analyses: [rejected("traffic"), rejected("configuration")],
+		};
+		const steps = outcomeSummary(view, { accountId: null }, "someone@example.com").steps.map((s) => `${s.text}|${s.why ?? ""}`);
+		expect(steps.filter((s) => s.includes("by hand"))).toHaveLength(1);
+		const grouped = steps.find((s) => s.includes("4 evidence items were not checked"))!;
+		// One reason line for the three items that share it, one for the other.
+		expect(grouped.match(/<li>/g)).toHaveLength(2);
+		expect(grouped).toContain(`<code>ev-rules-custom</code></a>: ${policy}`);
+		expect(grouped).toContain("Security Analytics");
+		expect(steps.filter((s) => s.includes("rejected"))).toHaveLength(1);
+		expect(steps.find((s) => s.includes("rejected"))).toContain("<strong>traffic</strong> and <strong>configuration</strong> specialists");
+	});
+
+	it("links only URLs on trusted hosts in evidence, and collapses long evidence", async () => {
+		const long = JSON.stringify({ briefing: "https://radar.cloudflare.com/zero-wire/x", other: "https://evil.example/phish", js: "javascript:alert(1)", rows: Array.from({ length: 120 }, (_, i) => ({ i })) });
+		const { view } = await seeded({}, {}, { "ev-security-events": long });
+		const page = await (await request(`/cases/${view.id}/evidence/1/ev-security-events`)).text();
+		expect(page).toContain('href="https://radar.cloudflare.com/zero-wire/x" target="_blank" rel="noopener noreferrer"');
+		expect(page).toContain("https://evil.example/phish");
+		expect(page).not.toContain('href="https://evil.example');
+		expect(page).not.toContain('href="javascript:');
+		// The stored response is long: collapsed. The summary is short: open.
+		expect(page).toMatch(/<details class="fold"><summary>Stored response <span class="hint">[\d,]+ lines/);
+		expect(page).toMatch(/<details class="fold" open><summary>Summary <span class="hint">/);
+		expect(page).toContain('href="https://dash.cloudflare.com/?to=/:account/:zone/security/analytics"');
+	});
+
 	it("serves evidence with its stored response escaped, and 404s for anything unknown", async () => {
 		const { view } = await seeded({}, {}, { "ev-security-events": JSON.stringify({ userAgent: XSS }) });
 		const response = await request(`/cases/${view.id}/evidence/1/ev-security-events`);
@@ -87,25 +177,70 @@ describe("case page", () => {
 		expect((await request("/cases", { method: "POST" })).status).toBe(405);
 	});
 
-	it("pages the case list by the last case shown, and refuses a malformed cursor", async () => {
-		for (let i = 0; i < 101; i++) await seeded();
+	it("pages the case list by keyset cursors, older and back newer, and refuses a malformed cursor", async () => {
+		for (let i = 0; i < 51; i++) await seeded();
 		const first = await (await request("/cases")).text();
 		const next = /href="\/cases\?before=([0-9a-f-]{36})"/.exec(first)?.[1];
 		expect(next).toBeDefined();
+		expect(first).toMatch(/aria-disabled="true">← Newest/);
 		const older = await (await request(`/cases?before=${next}`)).text();
-		expect(older).toContain(`href="/cases">Newest cases`);
+		expect(older).toContain(`href="/cases">« Newest`);
+		expect(older).toMatch(/rel="prev" href="\/cases\?after=[0-9a-f-]{36}"/);
 		expect(older).not.toContain(`href="/cases/${next}"`);
 		const calls = (await fake().__calls()).filter((c) => c.method === "listCases");
-		expect(calls.at(-1)!.options).toEqual({ limit: 101, before: next });
+		expect(calls.at(-1)!.options).toEqual({ limit: 50, before: next });
 		expect((await request("/cases?before=1%20OR%201=1")).status).toBe(400);
+		expect((await request("/cases?after=x")).status).toBe(400);
 	});
 
-	it("lists cases and serves the stylesheet", async () => {
+	it("searches and filters through the query string, dropping anything malformed", async () => {
+		const { view } = await seeded({ trigger: "zero_wire", ref: "zero-wire:CVE-2026-77777", status: "closed", outcome: "report_only", pending: [] });
+		const response = await request("/cases?q=CVE-2026-77777&trigger=zero_wire&status=bogus&classification=credential_attack&limit=25");
+		const page = await response.text();
+		expect(response.status).toBe(200);
+		expect(page).toContain(`href="/cases/${view.id}"`);
+		expect(page).toContain('value="CVE-2026-77777"');
+		expect(page).toContain('<option value="zero_wire" selected>');
+		expect(page).toContain("Showing 1 of 1 matching case(s)");
+		const calls = (await fake().__calls()).filter((c) => c.method === "listCases");
+		expect(calls.at(-1)!.options).toEqual({ q: "CVE-2026-77777", trigger: "zero_wire", classification: "credential_attack", limit: 25 });
+		// An unknown page size falls back to the default.
+		await request("/cases?limit=7");
+		expect((await fake().__calls()).filter((c) => c.method === "listCases").at(-1)!.options).toEqual({ limit: 50 });
+		const none = await (await request("/cases?q=no-such-case-anywhere")).text();
+		expect(none).toContain("No cases match these filters.");
+	});
+
+	it("reloads the list only while a case on it is collecting or analyzing, and can be paused", async () => {
+		const { view } = await seeded({ status: "collecting", ref: "zero-wire:CVE-2026-88888", finding: null, pending: [] });
+		const live = await (await request("/cases?q=CVE-2026-88888")).text();
+		expect(live).toContain('<meta http-equiv="refresh" content="10">');
+		expect(live).toContain("1 case(s) in progress");
+		expect(live).toContain(`href="/cases/${view.id}"`);
+		const paused = await (await request("/cases?q=CVE-2026-88888&live=0")).text();
+		expect(paused).not.toContain('http-equiv="refresh"');
+		expect(paused).toContain("Automatic refresh paused");
+		await seeded({ ref: "zero-wire:CVE-2026-99999" });
+		expect(await (await request("/cases?q=CVE-2026-99999")).text()).not.toContain('http-equiv="refresh"');
+	});
+
+	it("lists cases and serves the stylesheet and the glossary", async () => {
 		const { view } = await seeded();
 		const list = await (await request("/cases")).text();
 		expect(list).toContain(`href="/cases/${view.id}"`);
+		const glossary = await request("/glossary");
+		expect(glossary.status).toBe(200);
+		const text = await glossary.text();
+		expect(text).toContain('<dt id="ev-traffic-baseline">');
+		expect(text).toContain('<a href="/glossary" aria-current="page">Glossary</a>');
+		expect((await request("/glossary", { method: "POST" })).status).toBe(405);
 		const css = await request("/style.css");
 		expect(css.headers.get("Content-Type")).toBe("text/css; charset=utf-8");
+		expect(css.headers.get("Cache-Control")).toBe("private, no-cache");
+		// Pages link the stylesheet by a hash of its content, so a deploy never pairs new pages with stale styles.
+		const href = /<link rel="stylesheet" href="(\/style\.css\?v=[0-9a-f]{8})">/.exec(text)?.[1];
+		expect(href).toBeDefined();
+		expect((await request(href!)).headers.get("Cache-Control")).toBe("private, max-age=31536000, immutable");
 		expect((await request("/")).headers.get("Location")).toBe("/cases");
 	});
 });
@@ -151,7 +286,7 @@ describe("Zero Wire form", () => {
 	it("opens one case per zone and returns to the list", async () => {
 		const zones = [newZone(), newZone()];
 		const response = await request("/cases/new", form(valid(zones.join("\n"))));
-		expect(response.headers.get("Location")).toBe("/cases");
+		expect(response.headers.get("Location")).toBe("/cases?q=zero-wire%3ACVE-2026-12345");
 		for (const zoneId of zones) expect(await openCalls(zoneId)).toHaveLength(1);
 	});
 
@@ -193,6 +328,19 @@ describe("building blocks", () => {
 			{ op: " ", text: "c" },
 		]);
 		expect(lineDiff("", "a")).toEqual([{ op: "+", text: "a" }]);
+	});
+
+	it("builds dashboard links for the configured account, and trusts only Cloudflare and CVE hosts", () => {
+		const id = "c".repeat(32);
+		expect(linkContext({ ACCOUNT_ID: id.toUpperCase() })).toEqual({ accountId: id });
+		expect(linkContext({ ACCOUNT_ID: "not-an-account" })).toEqual({ accountId: null });
+		expect(workflowInstanceUrl({ accountId: id }, "abc")).toBe(`https://dash.cloudflare.com/${id}/workers/workflows/secops-case/instance/abc`);
+		expect(workflowInstanceUrl({ accountId: null }, "abc")).toBe("https://dash.cloudflare.com/?to=/:account/workers/workflows/secops-case/instance/abc");
+		for (const ok of ["https://radar.cloudflare.com/zero-wire/x", "https://developers.cloudflare.com/waf/", "https://www.cve.org/CVERecord?id=CVE-2026-1"]) expect(isTrustedUrl(ok), ok).toBe(true);
+		for (const bad of ["http://radar.cloudflare.com/x", "https://radar.cloudflare.com.evil.example/x", "https://user@radar.cloudflare.com/x", "https://evilcloudflare.com/x", "javascript:alert(1)"]) expect(isTrustedUrl(bad), bad).toBe(false);
+		expect(linkify(`see https://radar.cloudflare.com/a, and <b>https://evil.example/</b>`).value).toBe(
+			`see <a class="ext inline" href="https://radar.cloudflare.com/a" target="_blank" rel="noopener noreferrer">https://radar.cloudflare.com/a<span class="ext-mark" aria-hidden="true">↗</span><span class="sr-only"> (opens in a new tab)</span></a>, and &lt;b&gt;https://evil.example/&lt;/b&gt;`,
+		);
 	});
 
 	it("talks to an orchestrator that implements the whole CasesRpc contract", () => {

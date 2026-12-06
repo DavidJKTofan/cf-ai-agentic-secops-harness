@@ -14,6 +14,8 @@ export interface CaseSettings {
 	fourEyes: boolean;
 	aiGatewayId: string;
 	aiModel: string;
+	/** `reasoning_effort` for reasoning models; "" leaves the model's default. */
+	aiReasoningEffort: string;
 	prefix: string;
 }
 
@@ -27,9 +29,12 @@ export interface CaseEnvVars {
 	FOUR_EYES?: string;
 	AI_GATEWAY_ID?: string;
 	AI_MODEL?: string;
+	AI_REASONING_EFFORT?: string;
 }
 
 const DAY_MS = 86_400_000;
+// The levels and aliases Workers AI reasoning models accept; each model maps the ones it lacks.
+const REASONING_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 export function readCaseSettings(env: CaseEnvVars): CaseSettings {
 	const observation = parseDuration(env.OBSERVATION_WINDOW ?? "1 hour");
@@ -41,6 +46,10 @@ export function readCaseSettings(env: CaseEnvVars): CaseSettings {
 		.split(",")
 		.map((t) => t.trim())
 		.filter((t): t is TemplateId => (TEMPLATE_IDS as readonly string[]).includes(t));
+	const reasoningEffort = env.AI_REASONING_EFFORT?.trim() ?? "";
+	if (reasoningEffort && !REASONING_EFFORTS.includes(reasoningEffort)) {
+		throw new Error(`AI_REASONING_EFFORT must be empty or one of: ${REASONING_EFFORTS.join(", ")}`);
+	}
 	return {
 		proposalsEnabled: env.PROPOSALS_ENABLED === "true",
 		allowedTemplates: [...new Set(allowed)],
@@ -53,6 +62,7 @@ export function readCaseSettings(env: CaseEnvVars): CaseSettings {
 		fourEyes: env.FOUR_EYES !== "false",
 		aiGatewayId: env.AI_GATEWAY_ID?.trim() || "secops",
 		aiModel: env.AI_MODEL?.trim() || "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+		aiReasoningEffort: reasoningEffort,
 		prefix: HARNESS_PREFIX,
 	};
 }

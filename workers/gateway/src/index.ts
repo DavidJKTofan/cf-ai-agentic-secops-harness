@@ -1,6 +1,6 @@
 // secops-gateway entry point: routing only. The webhook is the one path outside Access;
 // every other path needs a verified Access identity before anything else happens.
-import { errorMessage, isUuid, log } from "@secops/shared";
+import { errorMessage, isUuid, log, normalizeCaseListQuery } from "@secops/shared";
 import { identify, teamHost } from "./access.ts";
 import { cases } from "./cases-client.ts";
 import { redirect, text } from "./http.ts";
@@ -9,9 +9,11 @@ import { handleWebhook, WEBHOOK_PATH } from "./intake/webhook.ts";
 import { handleZeroWire } from "./intake/zero-wire.ts";
 import { withSecurityHeaders } from "./security-headers.ts";
 import { handleDecide } from "./ui/approvals.ts";
-import { caseDetail, evidenceDetail } from "./ui/case-detail.ts";
-import { CASES_PAGE, casesList } from "./ui/cases.ts";
-import { errorPage, page, STYLESHEET } from "./ui/layout.ts";
+import { caseDetail, caseRefreshSeconds, evidenceDetail } from "./ui/case-detail.ts";
+import { casesList, DEFAULT_PAGE_SIZE, PAGE_SIZES } from "./ui/cases.ts";
+import { glossaryPage } from "./ui/glossary.ts";
+import { errorPage, page, STYLE_VERSION, STYLESHEET } from "./ui/layout.ts";
+import { linkContext } from "./ui/links.ts";
 
 const EVIDENCE_ID = /^ev-[a-z0-9-]{1,60}$/;
 
@@ -32,16 +34,24 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
 	const email = identity.email;
 
 	if (pathname === "/style.css") {
-		return onlyMethods(request, ["GET"]) ?? new Response(STYLESHEET, { headers: { "Content-Type": "text/css; charset=utf-8", "Cache-Control": "private, max-age=3600" } });
+		// The versioned URL pages link to can be cached for good; any other URL is revalidated.
+		const cache = searchParams.get("v") === STYLE_VERSION ? "private, max-age=31536000, immutable" : "private, no-cache";
+		return onlyMethods(request, ["GET"]) ?? new Response(STYLESHEET, { headers: { "Content-Type": "text/css; charset=utf-8", "Cache-Control": cache } });
 	}
 	if (pathname === "/") return onlyMethods(request, ["GET"]) ?? redirect("/cases");
+	if (pathname === "/glossary") return onlyMethods(request, ["GET"]) ?? page("Glossary", glossaryPage(), { email, nav: "glossary" });
 	if (pathname === "/cases") {
 		const blocked = onlyMethods(request, ["GET"]);
 		if (blocked) return blocked;
-		const before = searchParams.get("before");
-		if (before !== null && !isUuid(before)) return errorPage(400, "Bad request", "before must be a case ID.", email);
-		const list = await cases(env).listCases({ limit: CASES_PAGE + 1, ...(before ? { before } : {}) });
-		return page("Cases", casesList({ list, older: before !== null }), { email });
+		const raw = Object.fromEntries(searchParams);
+		for (const cursor of ["before", "after"] as const) {
+			if (raw[cursor] !== undefined && !isUuid(raw[cursor])) return errorPage(400, "Bad request", `${cursor} must be a case ID.`, email);
+		}
+		const query = normalizeCaseListQuery(raw);
+		const limit = (PAGE_SIZES as readonly number[]).includes(query.limit ?? 0) ? query.limit! : DEFAULT_PAGE_SIZE;
+		const list = await cases(env).listCases({ ...query, limit });
+		const view = casesList({ page: list, query: { ...query, limit }, paused: searchParams.get("live") === "0" });
+		return page("Cases", view.content, { email, nav: "cases", refreshSeconds: view.refreshSeconds });
 	}
 	if (pathname === "/cases/new") return onlyMethods(request, ["GET", "POST"]) ?? handleZeroWire(request, env, identity);
 
@@ -57,7 +67,11 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
 				decided === "approve" || decided === "reject"
 					? { kind: "good" as const, message: `Your decision (${decided}) was recorded. The case continues in the background; reload to follow it.` }
 					: undefined;
-			return page(`Case ${caseId.slice(0, 8)}`, caseDetail(view, { email, notice }), { email });
+			return page(`Case ${caseId.slice(0, 8)}`, caseDetail(view, { email, notice, links: linkContext(env) }), {
+				email,
+				nav: "cases",
+				refreshSeconds: caseRefreshSeconds(view),
+			});
 		}
 		if (action === "decide" && version === undefined) return onlyMethods(request, ["POST"]) ?? handleDecide(request, env, caseId, identity);
 		if (action === "evidence" && evidenceId !== undefined && /^[1-9]\d{0,2}$/.test(version ?? "") && EVIDENCE_ID.test(evidenceId)) {
@@ -65,7 +79,7 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
 			if (blocked) return blocked;
 			const item = await cases(env).getEvidence(caseId, Number(version), evidenceId);
 			if (!item) return errorPage(404, "Not found", "No such evidence item.", email);
-			return page(`Evidence ${evidenceId}`, evidenceDetail(caseId, item), { email });
+			return page(`Evidence ${evidenceId}`, evidenceDetail(caseId, item, linkContext(env)), { email, nav: "cases" });
 		}
 	}
 	return errorPage(404, "Not found", "No such page.", email);

@@ -30,5 +30,21 @@ export const SpecialistEnvelopeSchema = SpecialistResponseSchema.extend({
 	claims: z.array(z.unknown()).max(20),
 });
 
-/** JSON Schema for Workers AI JSON Mode (`response_format: { type: "json_schema" }`). */
-export const SPECIALIST_JSON_SCHEMA = z.toJSONSchema(SpecialistResponseSchema);
+/** A JSON Schema without one keyword, wherever it appears. */
+function omitKeyword(schema: unknown, keyword: string): unknown {
+	if (Array.isArray(schema)) return schema.map((s) => omitKeyword(s, keyword));
+	if (schema === null || typeof schema !== "object") return schema;
+	return Object.fromEntries(
+		Object.entries(schema)
+			.filter(([key]) => key !== keyword)
+			.map(([key, value]) => [key, omitKeyword(value, keyword)]),
+	);
+}
+
+/**
+ * JSON Schema for Workers AI JSON Mode (`response_format: { type: "json_schema" }`).
+ * Without `propertyNames`, which zod emits for the key limit of `parameters`: models whose
+ * structured output uses xgrammar (DeepSeek V4.1 Flash, for one) refuse the whole schema
+ * over it. validate.ts parses with the zod schemas above, so the key limit still holds.
+ */
+export const SPECIALIST_JSON_SCHEMA = omitKeyword(z.toJSONSchema(SpecialistResponseSchema), "propertyNames") as Record<string, unknown>;

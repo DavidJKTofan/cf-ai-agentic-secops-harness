@@ -131,7 +131,15 @@ export class SecOpsCase extends WorkflowEntrypoint<Env, CaseParams> {
 		await Promise.all(
 			specialistsFor(params.trigger).map(async (specialist) => {
 				const output = await step.do(`model ${specialist.name}`, MODEL_STEP, (ctx) =>
-					runSpecialist(ai, deps.db, { gatewayId: settings.aiGatewayId, model: settings.aiModel }, specialist, context, 1, attempts(ctx, MODEL_STEP)),
+					runSpecialist(
+						ai,
+						deps.db,
+						{ gatewayId: settings.aiGatewayId, model: settings.aiModel, reasoningEffort: settings.aiReasoningEffort },
+						specialist,
+						context,
+						1,
+						attempts(ctx, MODEL_STEP),
+					),
 				);
 				await step.do(`validate ${specialist.name}`, STORE_STEP, () =>
 					validateSpecialist(deps, caseId, 1, specialist, output, settings.aiModel, Date.now()),

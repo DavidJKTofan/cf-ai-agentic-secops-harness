@@ -48,7 +48,7 @@ export function specialistItems(items: EvidenceItem[], specialist: SpecialistDef
 export async function runSpecialist(
 	ai: ModelRunner,
 	db: D1Database,
-	model: { gatewayId: string; model: string },
+	model: { gatewayId: string; model: string; reasoningEffort?: string },
 	specialist: SpecialistDefinition,
 	context: CaseContext,
 	version: number,
@@ -60,7 +60,7 @@ export async function runSpecialist(
 	}
 	try {
 		const facts = items.map(({ id, source, status, summary }) => ({ id, source, status, summary }));
-		return { raw: await callModel(ai, model.gatewayId, model.model, specialist, { context, facts, lessons: LESSONS }), failure: null };
+		return { raw: await callModel(ai, model.gatewayId, model.model, specialist, { context, facts, lessons: LESSONS }, { reasoningEffort: model.reasoningEffort }), failure: null };
 	} catch (err) {
 		if (attempt.current < attempt.max) throw err;
 		return { raw: null, failure: `model call failed: ${errorMessage(err)}` };

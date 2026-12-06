@@ -3,7 +3,8 @@
 // renamed method breaks the build or a test instead of production.
 import type { Approval } from "./approval.ts";
 import type {
-	CaseSummary,
+	CaseListPage,
+	CaseListQuery,
 	CaseView,
 	CaseWindow,
 	EvidenceView,
@@ -173,8 +174,11 @@ export interface CasesRpc {
 	 */
 	openCase(input: OpenCaseInput): Promise<OpenCaseResult>;
 	getCase(caseId: string): Promise<CaseView | null>;
-	/** Newest first. `before`: a case ID; only cases older than it are listed (the next page). */
-	listCases(options?: { limit?: number; before?: string }): Promise<CaseSummary[]>;
+	/**
+	 * Newest first, filtered, a page at a time. Keyset-paged: `before` lists the cases older
+	 * than that case ID (the next page), `after` the cases newer than it (the previous page).
+	 */
+	listCases(query?: CaseListQuery): Promise<CaseListPage>;
 	getEvidence(caseId: string, packageVersion: number, evidenceId: string): Promise<EvidenceView | null>;
 	decide(caseId: string, approval: Approval, note?: string): Promise<DecideResult>;
 	openExpiryCases(): Promise<{ opened: string[] }>;

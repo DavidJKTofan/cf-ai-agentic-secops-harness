@@ -1,7 +1,7 @@
 // Test helpers: requests as an Access user, the fake orchestrator's controls, and a
 // complete case view waiting for a Log approval.
 import { env, exports } from "cloudflare:workers";
-import { requestDigest, type Approval, type CaseView, type OpenCaseInput, type Proposal } from "@secops/shared";
+import { requestDigest, type Approval, type CaseListQuery, type CaseView, type OpenCaseInput, type Proposal } from "@secops/shared";
 import { accessToken } from "./access-keys.ts";
 
 export const ORIGIN = "https://secops.example.com";
@@ -10,7 +10,7 @@ export const JA4 = "t13d1516h2_8daaf6152771_e5627efa2ab1";
 export type FakeCall =
 	| { method: "openCase"; input: OpenCaseInput }
 	| { method: "getCase"; caseId: string }
-	| { method: "listCases"; options: { limit?: number } }
+	| { method: "listCases"; options: CaseListQuery }
 	| { method: "getEvidence"; caseId: string; packageVersion: number; evidenceId: string }
 	| { method: "decide"; caseId: string; approval: Approval; note?: string }
 	| { method: "openExpiryCases" };
@@ -100,8 +100,10 @@ export async function caseView(overrides: Partial<CaseView> = {}, proposalOverri
 		status: "awaiting_approval",
 		outcome: null,
 		outcomeReason: null,
+		classification: "credential_attack",
 		createdAt: now,
 		closedAt: null,
+		workflowInstanceId: id,
 		window: { start: new Date(Date.now() - 7_200_000).toISOString(), end: new Date(Date.now() - 3_600_000).toISOString() },
 		zeroWire: null,
 		finding: {

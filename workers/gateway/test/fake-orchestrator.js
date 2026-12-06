@@ -35,8 +35,10 @@ function newView(caseId, input) {
 		status: "open",
 		outcome: null,
 		outcomeReason: null,
+		classification: null,
 		createdAt: new Date().toISOString(),
 		closedAt: null,
+		workflowInstanceId: caseId,
 		window: input.window,
 		zeroWire: input.zeroWire ?? null,
 		finding: null,
@@ -58,6 +60,7 @@ const summary = (v) => ({
 	status: v.status,
 	outcome: v.outcome,
 	outcomeReason: v.outcomeReason,
+	classification: v.finding?.classification ?? v.classification ?? null,
 	createdAt: v.createdAt,
 	closedAt: v.closedAt,
 });
@@ -86,11 +89,39 @@ export default class FakeCases extends WorkerEntrypoint {
 		return cases.get(caseId) ?? null;
 	}
 
+	/** Newest first (most recently seeded first), with the same filters and cursors as the real orchestrator. */
 	async listCases(options = {}) {
 		calls.push({ method: "listCases", options });
-		const all = [...cases.values()].reverse();
-		const start = options.before === undefined ? 0 : all.findIndex((c) => c.id === options.before) + 1;
-		return (start === 0 && options.before !== undefined ? [] : all.slice(start)).slice(0, options.limit ?? 50).map(summary);
+		const limit = options.limit ?? 50;
+		const q = (options.q ?? "").toLowerCase();
+		const matches = [...cases.values()].reverse().filter((c) => {
+			if (options.status === "active" && c.status === "closed") return false;
+			if (options.status === "awaiting_decision" && c.status !== "awaiting_approval" && c.status !== "awaiting_next_stage") return false;
+			if (options.status && options.status !== "active" && options.status !== "awaiting_decision" && c.status !== options.status) return false;
+			if (options.trigger && c.trigger !== options.trigger) return false;
+			if (options.outcome && c.outcome !== options.outcome) return false;
+			if (options.zoneId && c.zoneId !== options.zoneId) return false;
+			if (options.classification && (c.finding?.classification ?? null) !== options.classification) return false;
+			if (q && !(c.id.startsWith(q) || c.zoneId.startsWith(q) || c.ref.toLowerCase().includes(q) || c.openedBy.toLowerCase().includes(q))) return false;
+			return true;
+		});
+		const at = (id) => matches.findIndex((c) => c.id === id);
+		let rows;
+		let older = null;
+		let newer = null;
+		if (options.after !== undefined && options.before === undefined) {
+			const end = at(options.after);
+			const start = Math.max(0, end - limit);
+			rows = end < 0 ? [] : matches.slice(start, end);
+			newer = start > 0 && rows.length > 0 ? rows[0].id : null;
+			older = rows.length > 0 ? rows[rows.length - 1].id : null;
+		} else {
+			const start = options.before === undefined ? 0 : at(options.before) + 1;
+			rows = options.before !== undefined && start === 0 ? [] : matches.slice(start, start + limit);
+			older = start + limit < matches.length && rows.length > 0 ? rows[rows.length - 1].id : null;
+			newer = options.before !== undefined && rows.length > 0 ? rows[0].id : null;
+		}
+		return { cases: rows.map(summary), total: matches.length, totalCapped: false, older, newer };
 	}
 
 	async getEvidence(caseId, packageVersion, evidenceId) {

@@ -21,6 +21,7 @@ import { isSameOrigin, readForm, redirect } from "../http.ts";
 import { caseDetail } from "./case-detail.ts";
 import { html, path, type SafeHtml } from "./html.ts";
 import { errorPage, page } from "./layout.ts";
+import { linkContext } from "./links.ts";
 
 const MAX_FORM_BYTES = 8 * 1024;
 const MAX_NOTE = 500;
@@ -86,7 +87,8 @@ export async function handleDecide(request: Request, env: Env, caseId: string, i
 	const rpc = cases(env);
 	const view = await rpc.getCase(caseId);
 	if (!view) return errorPage(404, "Not found", "No such case.", email);
-	const again = (status: number, message: string) => page("Case", caseDetail(view, { email, notice: { kind: "bad", message } }), { status, email });
+	const again = (status: number, message: string) =>
+		page("Case", caseDetail(view, { email, notice: { kind: "bad", message }, links: linkContext(env) }), { status, email, nav: "cases" });
 
 	const proposal = view.proposals.find((p) => p.id === input.proposalId);
 	if (!proposal || proposal.stage !== input.stage || !view.pending.some((q) => q.proposalId === proposal.id)) {

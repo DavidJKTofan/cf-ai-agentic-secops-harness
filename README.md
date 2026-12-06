@@ -17,36 +17,33 @@ This repository is the reference implementation of the article [Defending Agains
 [ARCHITECTURE.md](ARCHITECTURE.md) explains the design in depth: why the model never sees a secret, each stage as the code runs it, the rule templates, where the data lives, and a code tour.
 
 ```mermaid
-flowchart LR
-    subgraph Sources
-        N[Notifications<br/>webhook]
-        Z[Analyst:<br/>Zero Wire form]
-        C[Cron:<br/>weekly review,<br/>daily upkeep]
-    end
-    A[Approver<br/>via Access]
+---
+config:
+  flowchart:
+    wrappingWidth: 400
+---
+flowchart TB
+    N["Notifications<br/>webhook"]
+    Z["Analyst:<br/>Zero Wire form"]
+    C["Cron:<br/>weekly review,<br/>daily upkeep"]
+    A["Approver<br/>via Access"]
 
-    subgraph gateway["secops-gateway (public, behind Access)"]
-        G[intake · UI · signs decisions]
-    end
-    subgraph orchestrator["secops-orchestrator (private, no secrets)"]
-        W[SecOpsCase Workflow]
-    end
-    subgraph broker["secops-cf-api (private, holds the tokens)"]
-        B[read · dry run · apply]
-        L[(ZoneChangeLock<br/>Durable Object)]
-    end
+    G["<b>secops-gateway</b><br/>public, behind Access<br/>intake · UI · signs decisions"]
+    W["<b>secops-orchestrator</b><br/>private, no secrets<br/>SecOpsCase Workflow"]
+    B["<b>secops-cf-api</b><br/>private, holds the tokens<br/>read · dry run · apply"]
+    L[("ZoneChangeLock<br/>Durable Object")]
 
     N --> G
     Z --> G
     C --> G
     A --> G
     G -- "openCase / decide (RPC)" --> W
-    W -- "reads, dry runs, signed writes (RPC)" --> B
+    W -- "reads, dry runs,<br/>signed writes (RPC)" --> B
     B --- L
-    B --> API[Cloudflare API]
-    W --> D1[(D1: cases, proposals,<br/>approvals, audit)]
-    W --> R2[(R2: evidence,<br/>never overwritten)]
-    W --> AI[Workers AI<br/>via AI Gateway]
+    B --> API["Cloudflare API"]
+    W --> D1[("D1: cases, proposals,<br/>approvals, audit")]
+    W --> R2[("R2: evidence,<br/>never overwritten")]
+    W --> AI["Workers AI<br/>via AI Gateway"]
 ```
 
 Every case is one [Workflow](https://developers.cloudflare.com/workflows/) instance:
@@ -130,31 +127,19 @@ Open a Zero Wire case from the UI to follow one end to end. Without tokens and m
    npm run deploy:dry-run
    ```
 
-4. Deploy all three Workers in order (broker, orchestrator with its D1 migrations, gateway). `cf deploy` creates the `secops` D1 database and the `secops-evidence` R2 bucket on the first deploy.
+4. Write the secrets for the first deploy. `cf deploy` refuses to create a Worker whose declared secrets have no value, and a secret cannot be set before its Worker exists, so the first deploy uploads them from two dotenv files. Keep the files outside the repository, readable only by you, and delete them after the deploy.
+
+   `~/.secops/cf-api.env` holds `CF_READ_TOKEN=…`, `CF_WRITE_TOKEN=` and `APPROVAL_KEY=…`; `~/.secops/gateway.env` holds `WEBHOOK_SECRET=…` and `APPROVAL_KEY=…`.
+
+   Use the same random `APPROVAL_KEY` (at least 32 characters) in both files, and a `WEBHOOK_SECRET` of at least 16. Create the API tokens yourself in the dashboard, account-owned, scoped to the managed zones, with an expiry. The permissions are listed in `workers/cf-api/.dev.vars.example`. Leave `CF_WRITE_TOKEN` empty until you move past report-only; an empty token counts as not configured, so the broker refuses every write. An empty `CF_READ_TOKEN` likewise refuses every read.
+
+5. Deploy all three Workers in order (broker, orchestrator with its D1 migrations, gateway). `cf deploy` creates the `secops` D1 database and the `secops-evidence` R2 bucket on the first deploy.
 
    ```bash
-   npm run deploy
+   SECOPS_SECRETS_FILE_CF_API=~/.secops/cf-api.env SECOPS_SECRETS_FILE_GATEWAY=~/.secops/gateway.env npm run deploy
    ```
 
-5. Set the secrets. You are prompted for each value; never put them in files you commit.
-
-   ```bash
-   npx cf workers secrets update CF_READ_TOKEN --worker secops-cf-api
-   ```
-
-   ```bash
-   npx cf workers secrets update APPROVAL_KEY --worker secops-cf-api
-   ```
-
-   ```bash
-   npx cf workers secrets update APPROVAL_KEY --worker secops-gateway
-   ```
-
-   ```bash
-   npx cf workers secrets update WEBHOOK_SECRET --worker secops-gateway
-   ```
-
-   Use the same random `APPROVAL_KEY` (at least 32 characters) for both Workers. Create the API tokens yourself in the dashboard, account-owned, scoped to the managed zones, with an expiry. The permissions are listed in `workers/cf-api/.dev.vars.example`. Add `CF_WRITE_TOKEN` only when you move past report-only.
+   Later deploys need only `npm run deploy`: each Worker keeps its secrets. To change one, run for example `npx cf workers secrets update CF_READ_TOKEN --worker secops-cf-api`, which prompts for the value.
 
 6. Create an [AI Gateway](https://developers.cloudflare.com/ai-gateway/) named `secops` (or set `SECOPS_AI_GATEWAY_ID`) for logging, rate limiting and caching of model calls.
 7. Protect the gateway. Set `SECOPS_GATEWAY_HOSTNAME`, then create an Access application for that hostname, with a policy that allows only your approvers and requires strong MFA. Add a second, more specific application or policy that bypasses Access for `/webhooks/notifications` only. Set `SECOPS_TEAM_DOMAIN` (for example `yourteam.cloudflareaccess.com`) and `SECOPS_ACCESS_AUD` (the application's AUD tag), then deploy again. The gateway verifies the Access token itself, so a missing policy fails closed.
@@ -171,11 +156,12 @@ Build variables (set when building; unset or empty means the default):
 | Variable | Worker | Default | Meaning |
 |---|---|---|---|
 | `SECOPS_MANAGED_ZONES` | broker | empty | Comma-separated zone IDs the harness may read and change |
-| `SECOPS_ACCOUNT_ID` | broker | empty | Needed for Intel and Threat Events reads |
+| `SECOPS_ACCOUNT_ID` | broker, gateway | empty | Needed for Intel and Threat Events reads. The gateway uses it only so dashboard links open this account directly instead of the account picker |
 | `SECOPS_BROKER_MODE` | broker | `read_only` | `read_only` → `dry_run` → `apply` |
 | `SECOPS_MAX_CHANGES_PER_ZONE_PER_HOUR` | broker | `3` | Change budget per zone; rollbacks are always allowed |
 | `SECOPS_AI_GATEWAY_ID` | orchestrator | `secops` | AI Gateway for every model call |
-| `SECOPS_AI_MODEL` | orchestrator | `@cf/meta/llama-3.3-70b-instruct-fp8-fast` | Must support [JSON Mode](https://developers.cloudflare.com/workers-ai/features/json-mode/) |
+| `SECOPS_AI_MODEL` | orchestrator | `@cf/meta/llama-3.3-70b-instruct-fp8-fast` | Must support [JSON Mode](https://developers.cloudflare.com/workers-ai/features/json-mode/); reasoning models such as `@cf/deepseek-ai/deepseek-v4.1-flash-1017` and `@cf/zai-org/glm-5.3` work too |
+| `SECOPS_AI_REASONING_EFFORT` | orchestrator | empty | `reasoning_effort` for reasoning models, for example `low`; empty means the model's default. GLM 5.3 defaults to `max` |
 | `SECOPS_PROPOSALS_ENABLED` | orchestrator | `false` | `false` means report only |
 | `SECOPS_ALLOWED_TEMPLATES` | orchestrator | empty | Comma-separated, for example `T1_ratelimit_fingerprint_path` |
 | `SECOPS_OBSERVATION_WINDOW` | orchestrator | `1 hour` | How long a rule runs in Log before the next decision |
@@ -243,14 +229,14 @@ These depend on a real account and were not exercised by the offline tests. The 
 - Whether the rate limiting rule's Log action accepts `mitigation_timeout` as T1 renders it.
 - The GraphQL dimension names used for JA4 in security events.
 - Where each Notifications alert type puts the zone in `data`. The gateway reads `zone_tag` or `zone_id` and falls back to `?zone=` on the webhook URL.
-- Whether `cf deploy` needs the declared secrets to exist before the first deploy.
 - The zone plan comes from `plan.legacy_id` in `GET /zones/{zone_id}`, which the API marks as deprecated. If it disappears, the plan reads as unknown and no template is skipped; the dry run still refuses Log on other plans.
 - The Deploy button with this three-Worker `cf` project.
 - `cf` is a release candidate (`1.0.0-rc.7`); commands and configuration may still change.
 
 ## Operate
 
-- Follow one case across all three Workers in [Workers Logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/) by filtering on `caseId`. Each Workflow step's output is in the dashboard's Workflows view.
+- Follow one case across all three Workers in [Workers Logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/) by filtering on `caseId`. Each Workflow step's output is in the dashboard's Workflows view; every case page links to its instance.
+- The UI runs no JavaScript. The case list is searchable and filterable through its query string (bookmark a view such as `/cases?status=awaiting_decision`). A case page reloads itself every few seconds while the Workflow collects or analyzes, and never while it waits for a decision. `/glossary` defines every evidence ID and status.
 - Ship each Worker on its own with [gradual deployments](https://developers.cloudflare.com/workers/versions-and-deployments/gradual-deployments/).
 - Rotate the API tokens and `APPROVAL_KEY` before they expire, and review token permissions whenever the scope changes.
 - Whoever can deploy the broker controls what it does: deploy through reviewed CI with a token scoped to these Workers.

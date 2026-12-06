@@ -57,26 +57,27 @@ export function parseZeroWireForm(form: URLSearchParams, openedBy: string, now: 
 }
 
 export function zeroWireForm(values: Partial<ZeroWireValues> = {}, errors: string[] = []): SafeHtml {
-	return html`<h1>New Zero Wire case</h1>
-<p class="muted">Paste a briefing from <code>${ZERO_WIRE_PREFIX}</code>. The harness reads that briefing once from the Zero Wire JSON Feed, stores it as untrusted evidence and checks your zones for exposure. Nothing changes until a proposal is approved.</p>
+	return html`<p class="crumbs"><a href="/cases">← Cases</a></p>
+<h1>New Zero Wire case</h1>
+<p class="muted">Paste a briefing from <a class="ext" href="${ZERO_WIRE_PREFIX}" target="_blank" rel="noopener noreferrer">${ZERO_WIRE_PREFIX}</a>. The harness reads that briefing once from the Zero Wire JSON Feed, stores it as untrusted evidence and checks your zones for exposure. Nothing changes until a proposal is approved. After you submit, the case page follows collection and analysis live.</p>
 ${errors.length > 0 ? html`<div class="banner bad">${errors.map((e) => html`<div>${e}</div>`)}</div>` : ""}
-<form class="stack" method="post" action="/cases/new">
+<div class="card"><form class="stack" method="post" action="/cases/new">
 <label>CVE ID <input name="cveId" required pattern="CVE-\\d{4}-\\d{4,7}" placeholder="CVE-2026-12345" value="${values.cveId ?? ""}"></label>
 <label>Briefing URL <input name="briefingUrl" type="url" required placeholder="${`${ZERO_WIRE_PREFIX}/…`}" value="${values.briefingUrl ?? ""}"></label>
 <label>Zone IDs (comma or newline separated, at most ${MAX_ZONES}) <textarea name="zones" rows="3" required>${values.zones ?? ""}</textarea></label>
 <label>Look back (hours) <input name="hours" type="number" min="1" max="${MAX_HOURS}" value="${values.hours ?? "24"}"></label>
-<button type="submit">Open case</button>
-</form>`;
+<div class="actions"><button type="submit">Open case</button><a class="btn" href="/cases">Cancel</a></div>
+</form></div>`;
 }
 
 export async function handleZeroWire(request: Request, env: Env, identity: Identity): Promise<Response> {
 	const email = identity.email;
-	if (request.method === "GET") return page("New Zero Wire case", zeroWireForm(), { email });
+	if (request.method === "GET") return page("New Zero Wire case", zeroWireForm(), { email, nav: "new" });
 	if (!isSameOrigin(request)) return errorPage(403, "Forbidden", "Forms must be submitted from this site.", email);
 	const form = await readForm(request, MAX_FORM_BYTES);
 	if (!form) return errorPage(400, "Bad request", "Expected a form submission.", email);
 	const parsed = parseZeroWireForm(form, email, Date.now());
-	if (!parsed.ok) return page("New Zero Wire case", zeroWireForm(parsed.values, parsed.errors), { status: 400, email });
+	if (!parsed.ok) return page("New Zero Wire case", zeroWireForm(parsed.values, parsed.errors), { status: 400, email, nav: "new" });
 
 	const rpc = cases(env);
 	const opened: string[] = [];
@@ -85,8 +86,9 @@ export async function handleZeroWire(request: Request, env: Env, identity: Ident
 	} catch (err) {
 		log.error("could not open a Zero Wire case", { worker: "gateway", error: errorMessage(err), opened: opened.length });
 		const message = `Could not open every case (${opened.length} of ${parsed.inputs.length} opened): ${errorMessage(err)}`;
-		return page("New Zero Wire case", zeroWireForm(Object.fromEntries(form) as Partial<ZeroWireValues>, [message]), { status: 502, email });
+		return page("New Zero Wire case", zeroWireForm(Object.fromEntries(form) as Partial<ZeroWireValues>, [message]), { status: 502, email, nav: "new" });
 	}
 	log.info("Zero Wire cases opened", { worker: "gateway", openedBy: email, cases: opened });
-	return redirect(opened.length === 1 ? path("cases", opened[0]!) : "/cases");
+	// One zone: its case page. Several: the list, filtered to this briefing, which follows them live.
+	return redirect(opened.length === 1 ? path("cases", opened[0]!) : `/cases?q=${encodeURIComponent(parsed.inputs[0]!.ref)}`);
 }
