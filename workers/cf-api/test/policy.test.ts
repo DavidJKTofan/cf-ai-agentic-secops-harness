@@ -1,0 +1,130 @@
+// Pure policy checks: what a harness rule may look like before it gets near the API.
+import { describe, expect, it } from "vite-plus/test";
+import { assertAllowed, assertOwnership, isBlocking, parseBody } from "../src/policy.ts";
+import type { LiveRuleset } from "../src/read.ts";
+import { readSettings } from "../src/settings.ts";
+import { TEST_BINDINGS, ZONES } from "./bindings.ts";
+import { CLOUDFLARE_MANAGED_RULESET, MANAGED_RULE, RULESET_MANAGED, createChange, rateLimitBody, uuid } from "./fixtures.ts";
+
+const settings = readSettings(TEST_BINDINGS);
+const zone = ZONES[0]!;
+
+function managedChange(actionParameters: unknown, action = "execute", extra: Record<string, unknown> = {}) {
+	const base = createChange(zone, { phase: "http_request_firewall_managed", rulesetId: RULESET_MANAGED });
+	return {
+		...base,
+		body: JSON.stringify({
+			description: `[secops-harness] case ${base.caseId} – managed rule override`,
+			ref: `secops-${base.proposalId}`,
+			expression: "true",
+			action,
+			action_parameters: actionParameters,
+			...extra,
+		}),
+	};
+}
+
+const override = (action: string, more: Record<string, unknown> = {}) => ({
+	id: CLOUDFLARE_MANAGED_RULESET,
+	overrides: { enabled: false, rules: [{ id: MANAGED_RULE, enabled: true, action, ...more }] },
+});
+
+describe("rule body shape", () => {
+	it("accepts the T1 rate limiting rule as rendered", () => {
+		expect(() => assertAllowed(createChange(zone), settings)).not.toThrow();
+	});
+
+	it.each([
+		["a key outside the allow-list", { id: "x" }, /body key id is not allowed/],
+		["a missing prefix", { description: "case 1" }, /harness prefix/],
+		["a foreign ref", { ref: "team-rule" }, /ref must be/],
+	])("rejects %s", (_label, patch, message) => {
+		const base = createChange(zone);
+		const body = JSON.stringify({ ...JSON.parse(base.body), ...patch });
+		expect(() => assertAllowed({ ...base, body }, settings)).toThrow(message);
+	});
+
+	it("requires the case ID in the description", () => {
+		const base = createChange(zone);
+		expect(() => assertAllowed({ ...base, caseId: uuid() }, settings)).toThrow(/case ID/);
+	});
+
+	it("rejects non-JSON and non-object bodies", () => {
+		expect(() => parseBody("not json")).toThrow(/valid JSON/);
+		expect(() => parseBody("[]")).toThrow(/JSON object/);
+	});
+
+	it("keeps ratelimit out of other phases", () => {
+		const base = createChange(zone, { phase: "http_request_firewall_custom" });
+		expect(() => assertAllowed(base, settings)).toThrow(/ratelimit is only allowed/);
+	});
+});
+
+describe("T3 managed rule override", () => {
+	it("accepts one managed rule in Log", () => {
+		expect(() => assertAllowed(managedChange(override("log")), settings)).not.toThrow();
+	});
+
+	it("refuses to create it already blocking", () => {
+		expect(() => assertAllowed(managedChange(override("block")), settings)).toThrow(/must not block/);
+	});
+
+	it.each([
+		["enabling the whole ruleset", { id: CLOUDFLARE_MANAGED_RULESET, overrides: { enabled: true, rules: [] } }],
+		["two rule overrides", { id: CLOUDFLARE_MANAGED_RULESET, overrides: { enabled: false, rules: [{ id: MANAGED_RULE, enabled: true, action: "log" }, { id: MANAGED_RULE, enabled: true, action: "log" }] } }],
+		["a sensitivity change", override("log", { sensitivity_level: "low" })],
+		["a category override", { id: CLOUDFLARE_MANAGED_RULESET, overrides: { enabled: false, categories: [] } }],
+	])("rejects %s", (_label, actionParameters) => {
+		expect(() => assertAllowed(managedChange(actionParameters), settings)).toThrow(/E_POLICY/);
+	});
+
+	it("knows when the override blocks", () => {
+		const body = parseBody(managedChange(override("block")).body);
+		expect(isBlocking("http_request_firewall_managed", body)).toBe(true);
+		expect(isBlocking("http_request_firewall_managed", { ...body, enabled: false })).toBe(false);
+	});
+});
+
+describe("T4 false-positive exception", () => {
+	it("accepts a skip of exactly one managed rule, logged", () => {
+		const change = managedChange({ rules: { [CLOUDFLARE_MANAGED_RULESET]: [MANAGED_RULE] } }, "skip", { logging: { enabled: true } });
+		expect(() => assertAllowed(change, settings)).not.toThrow();
+	});
+
+	it.each([
+		["skipping the whole ruleset", { ruleset: "current" }],
+		["skipping two rules", { rules: { [CLOUDFLARE_MANAGED_RULESET]: [MANAGED_RULE, MANAGED_RULE] } }],
+		["skipping phases", { phases: ["http_ratelimit"] }],
+	])("rejects %s", (_label, actionParameters) => {
+		expect(() => assertAllowed(managedChange(actionParameters, "skip"), settings)).toThrow(/E_POLICY/);
+	});
+});
+
+describe("stages", () => {
+	it("creates rules only in the log stage, and patches only in later stages", () => {
+		expect(() => assertAllowed(createChange(zone, { stage: "block" }), settings)).toThrow(/only created in the log stage/);
+		expect(() => assertAllowed(createChange(zone, { ruleId: "a".repeat(32) }), settings)).toThrow(/only creates rules/);
+	});
+
+	it("allows promotion to block on an existing rule", () => {
+		const base = createChange(zone, { stage: "block", ruleId: "a".repeat(32) });
+		expect(() => assertAllowed({ ...base, body: rateLimitBody(base.caseId, uuid(), "block") }, settings)).not.toThrow();
+	});
+});
+
+describe("ownership against the live ruleset", () => {
+	const live = (rules: LiveRuleset["rules"]): LiveRuleset => ({ id: "1".repeat(32), version: "7", phase: "http_ratelimit", rules });
+
+	it("requires the change to target the phase's entry point", () => {
+		const change = createChange(zone);
+		const body = parseBody(change.body);
+		expect(() => assertOwnership(change, body, { ...live([]), id: "9".repeat(32) }, settings)).toThrow(/not the http_ratelimit entry point/);
+	});
+
+	it("requires a PATCH to keep the rule's ref", () => {
+		const change = createChange(zone, { stage: "block", ruleId: "a".repeat(32) });
+		const body = parseBody(change.body);
+		const rule = { id: "a".repeat(32), ref: `secops-${uuid()}`, description: "[secops-harness] case x", action: "log" };
+		expect(() => assertOwnership(change, body, live([rule]), settings)).toThrow(/keep the rule's ref/);
+	});
+});

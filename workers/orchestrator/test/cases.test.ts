@@ -1,0 +1,177 @@
+// The Cases RPC: input validation, deduplication, and the checks decide() makes before
+// a decision may reach a Workflow. Rows are seeded directly, so no Workflow runs here.
+import { env } from "cloudflare:workers";
+import { describe, expect, it } from "vitest";
+import { CASES_METHODS, HARNESS_PREFIX, type CaseParams, type CaseStatus, type Proposal } from "@secops/shared";
+import { expiredRules, getCaseRow, insertCase, insertProposal, setApplied, setDryRun, setStatus } from "../src/cases.ts";
+import { storeItem } from "../src/evidence-store.ts";
+import { cases, newZone, openInput, TEST_APPROVAL_KEY } from "./helpers.ts";
+import { APPROVAL_TTL_MS, signApproval, type Approval } from "@secops/shared";
+import { proposalIdFor } from "../src/propose/index.ts";
+
+async function seed(status: CaseStatus, overrides: Partial<CaseParams> = {}) {
+	const params: CaseParams = { ...openInput(newZone()), caseId: crypto.randomUUID(), ...overrides };
+	await insertCase(env.DB, params, Date.now());
+	if (status !== "open" && status !== "closed") await setStatus(env.DB, params.caseId, status, Date.now());
+	const proposal: Proposal = {
+		id: await proposalIdFor(params.caseId, "log"),
+		caseId: params.caseId,
+		zoneId: params.zoneId,
+		phase: "http_ratelimit",
+		rulesetId: "1".repeat(32),
+		ruleId: null,
+		stage: "log",
+		operation: "create_rule",
+		template: "T1_ratelimit_fingerprint_path",
+		parameters: {},
+		body: JSON.stringify({ description: `${HARNESS_PREFIX} case ${params.caseId}`, ref: "secops-x", expression: "true", action: "log" }),
+		requestSha256: "a".repeat(64),
+		previousJson: null,
+		rationale: "test",
+		evidenceIds: [],
+		expectedImpact: "test",
+		baselineVersion: "7",
+		dryRunOk: false,
+		dryRunError: null,
+		expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+		createdAt: new Date().toISOString(),
+		appliedVersion: null,
+		appliedRuleId: null,
+	};
+	await insertProposal(env.DB, proposal);
+	await setDryRun(env.DB, proposal.id, true, null);
+	return { params, proposal };
+}
+
+function approval(params: CaseParams, proposal: Proposal, overrides: Partial<Omit<Approval, "sig">> = {}) {
+	return signApproval(TEST_APPROVAL_KEY, {
+		caseId: params.caseId,
+		proposalId: proposal.id,
+		stage: "log",
+		decision: "approve",
+		requestSha256: proposal.requestSha256,
+		approver: "bob@example.com",
+		expiresAt: new Date(Date.now() + APPROVAL_TTL_MS).toISOString(),
+		...overrides,
+	});
+}
+
+describe("Cases RPC", () => {
+	it("implements every method of the CasesRpc contract", () => {
+		for (const method of CASES_METHODS) expect(typeof (cases() as unknown as Record<string, unknown>)[method]).toBe("function");
+	});
+
+	it.each([
+		[{ zoneId: "not-a-zone" }, "zoneId must be 32 hex characters"],
+		[{ trigger: "manual" }, "unknown trigger"],
+		[{ window: { start: "2026-11-01T00:00:00Z", end: "2026-11-20T00:00:00Z" } }, "at most 7 days"],
+		[{ trigger: "zero_wire", zeroWire: { cveId: "CVE-2026-0001", briefingUrl: "https://radar.cloudflare.com.evil.example/zero-wire/x" } }, "radar.cloudflare.com/zero-wire"],
+		[{ trigger: "zero_wire", zeroWire: { cveId: "cve 1", briefingUrl: "https://radar.cloudflare.com/zero-wire/x" } }, "CVE-2026-12345"],
+		[{ trigger: "expiry" }, "expiryOf"],
+	])("refuses an invalid case: %j", async (overrides, message) => {
+		await expect(cases().openCase({ ...openInput(newZone()), ...(overrides as object) })).rejects.toThrow(message);
+	});
+
+	it("returns the open case instead of opening a duplicate", async () => {
+		const { params } = await seed("analyzing");
+		const again = await cases().openCase({ ...openInput(params.zoneId), ref: params.ref });
+		expect(again).toEqual({ caseId: params.caseId, created: false });
+	});
+
+	it("lists cases and serves redacted evidence", async () => {
+		const { params } = await seed("analyzing");
+		await storeItem({ db: env.DB, bucket: env.EVIDENCE }, params.caseId, 1, {
+			id: "ev-security-events",
+			source: "security_analytics",
+			request: "graphql",
+			sourceVersion: null,
+			collectedAt: new Date().toISOString(),
+			status: "match",
+			summary: {},
+			raw: { authorization: "Bearer abcdefghijkl" },
+		});
+		const view = await cases().getEvidence(params.caseId, 1, "ev-security-events");
+		expect(view?.raw).toContain('"authorization":"[redacted]"');
+		expect(view?.item).not.toHaveProperty("caseId");
+		expect(await cases().getEvidence(params.caseId, 1, "ev-missing")).toBeNull();
+		expect((await cases().listCases({ limit: 500 })).some((c) => c.id === params.caseId)).toBe(true);
+		expect(await cases().getCase("not-a-uuid")).toBeNull();
+	});
+
+	it("shows the pending proposal while the case waits for approval", async () => {
+		const { params, proposal } = await seed("awaiting_approval");
+		expect((await cases().getCase(params.caseId))?.pending).toEqual([{ proposalId: proposal.id, stage: "log" }]);
+		const { params: early } = await seed("analyzing");
+		expect((await cases().getCase(early.caseId))?.pending).toEqual([]);
+	});
+});
+
+describe("decide", () => {
+	it("refuses a decision for a request that differs from the stored proposal", async () => {
+		const { params, proposal } = await seed("awaiting_approval");
+		const result = await cases().decide(params.caseId, await approval(params, proposal, { requestSha256: "b".repeat(64) }));
+		expect(result).toEqual({ accepted: false, reason: "request differs from the proposal" });
+	});
+
+	it("enforces four-eyes: whoever opened the case cannot approve it", async () => {
+		const { params, proposal } = await seed("awaiting_approval");
+		const result = await cases().decide(params.caseId, await approval(params, proposal, { approver: "Alice@example.com" }));
+		expect(result.reason).toMatch(/four-eyes/);
+		// Rejecting your own case is allowed.
+		const reject = await cases().decide(params.caseId, await approval(params, proposal, { approver: "alice@example.com", decision: "reject" }));
+		expect(reject.reason).not.toMatch(/four-eyes/);
+	});
+
+	it.each([
+		["another case", async (p: CaseParams, q: Proposal) => ({ ...(await approval(p, q)), caseId: crypto.randomUUID() }), "approval is for another case"],
+		["another stage", async (p: CaseParams, q: Proposal) => approval(p, q, { stage: "block" }), "approval is for another stage"],
+		["an expired approval", async (p: CaseParams, q: Proposal) => approval(p, q, { expiresAt: new Date(Date.now() - 1).toISOString() }), "approval has expired"],
+		["an unsigned approval", async (p: CaseParams, q: Proposal) => ({ ...(await approval(p, q)), sig: "" }), "approval is not signed"],
+		["an unknown proposal", async (p: CaseParams, q: Proposal) => approval(p, { ...q, id: crypto.randomUUID() }), "proposal not found in this case"],
+	])("refuses %s", async (_name, make, reason) => {
+		const { params, proposal } = await seed("awaiting_approval");
+		expect(await cases().decide(params.caseId, await make(params, proposal))).toEqual({ accepted: false, reason });
+	});
+
+	it("refuses decisions while the case is not waiting, or after it closed", async () => {
+		const analyzing = await seed("analyzing");
+		expect((await cases().decide(analyzing.params.caseId, await approval(analyzing.params, analyzing.proposal))).reason).toBe(
+			"proposal is not waiting for a decision",
+		);
+		const closed = await seed("awaiting_approval");
+		await env.DB.prepare(`UPDATE cases SET status = 'closed', outcome = 'not_approved' WHERE id = ?`).bind(closed.params.caseId).run();
+		expect((await cases().decide(closed.params.caseId, await approval(closed.params, closed.proposal))).reason).toBe("case is closed");
+	});
+
+	it("keeps no decision when it cannot reach the case's Workflow", async () => {
+		// Seeded without a Workflow instance, so delivery fails and the approval is removed.
+		const { params, proposal } = await seed("awaiting_approval");
+		const result = await cases().decide(params.caseId, await approval(params, proposal));
+		expect(result).toEqual({ accepted: false, reason: "the decision could not be delivered to the case; try again" });
+		expect((await cases().getCase(params.caseId))?.approvals).toEqual([]);
+		expect((await getCaseRow(env.DB, params.caseId))?.status).toBe("awaiting_approval");
+	});
+});
+
+describe("expiry selection", () => {
+	it("selects applied Log rules past expiry that were never rolled back", async () => {
+		const now = Date.now();
+		const { proposal: expired } = await seed("closed");
+		await env.DB.prepare(`UPDATE proposals SET expires_at = ? WHERE id = ?`).bind(new Date(now - 1000).toISOString(), expired.id).run();
+		await setApplied(env.DB, expired.id, "8", "e".repeat(32));
+		const { proposal: fresh } = await seed("closed");
+		await setApplied(env.DB, fresh.id, "8", "d".repeat(32));
+		const { proposal: unapplied } = await seed("closed");
+		await env.DB.prepare(`UPDATE proposals SET expires_at = ? WHERE id = ?`).bind(new Date(now - 1000).toISOString(), unapplied.id).run();
+
+		const selected = (await expiredRules(env.DB, now)).map((p) => p.id);
+		expect(selected).toContain(expired.id);
+		expect(selected).not.toContain(fresh.id);
+		expect(selected).not.toContain(unapplied.id);
+
+		// Once a rollback of that rule is applied, it is no longer selected.
+		await insertProposal(env.DB, { ...expired, id: crypto.randomUUID(), stage: "rollback", operation: "patch_rule", ruleId: "e".repeat(32), expiresAt: null });
+		await env.DB.prepare(`UPDATE proposals SET applied_version = '9' WHERE stage = 'rollback' AND rule_id = ?`).bind("e".repeat(32)).run();
+		expect((await expiredRules(env.DB, now)).map((p) => p.id)).not.toContain(expired.id);
+	});
+});

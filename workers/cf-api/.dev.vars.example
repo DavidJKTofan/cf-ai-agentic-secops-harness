@@ -1,0 +1,13 @@
+# Local development only. Copy to .dev.vars (git-ignored) and fill in values.
+# In production, set each secret with:
+#   npx cf workers secrets update <NAME> --worker secops-cf-api
+#
+# Read-only token: Zone Analytics Read, Zone WAF Read, Account Intel Read,
+# Cloudforce One Read. Scope it to the account and zones in MANAGED_ZONES. Give it an expiry.
+CF_READ_TOKEN=
+# Write token: Zone WAF Write for the managed zones only. Leave empty until you
+# move BROKER_MODE beyond read_only.
+CF_WRITE_TOKEN=
+# At least 32 random characters, identical in secops-gateway. For example:
+#   node -e "console.log(crypto.randomBytes(32).toString('hex'))"
+APPROVAL_KEY=

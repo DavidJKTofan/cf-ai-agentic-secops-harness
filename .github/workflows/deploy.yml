@@ -1,0 +1,60 @@
+# Manual deploy of all three Workers, in order. Runs only when started by hand, in the
+# "production" environment: add required reviewers to that environment in the repository
+# settings, so a deploy needs a second person, like a rule change does.
+#
+# Environment secrets:   CLOUDFLARE_API_TOKEN (Workers Scripts Edit, D1 Edit, R2 Edit for
+#                        this account only; give it an expiry), CLOUDFLARE_ACCOUNT_ID
+# Environment variables: the SECOPS_* build variables described in the README.
+#
+# Worker secrets (API tokens for the broker, APPROVAL_KEY, WEBHOOK_SECRET) are not set
+# here; set them once with `npx cf workers secrets update`.
+name: Deploy
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: production
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      SECOPS_MANAGED_ZONES: ${{ vars.SECOPS_MANAGED_ZONES }}
+      SECOPS_ACCOUNT_ID: ${{ vars.SECOPS_ACCOUNT_ID }}
+      SECOPS_BROKER_MODE: ${{ vars.SECOPS_BROKER_MODE }}
+      SECOPS_MAX_CHANGES_PER_ZONE_PER_HOUR: ${{ vars.SECOPS_MAX_CHANGES_PER_ZONE_PER_HOUR }}
+      SECOPS_AI_GATEWAY_ID: ${{ vars.SECOPS_AI_GATEWAY_ID }}
+      SECOPS_AI_MODEL: ${{ vars.SECOPS_AI_MODEL }}
+      SECOPS_PROPOSALS_ENABLED: ${{ vars.SECOPS_PROPOSALS_ENABLED }}
+      SECOPS_ALLOWED_TEMPLATES: ${{ vars.SECOPS_ALLOWED_TEMPLATES }}
+      SECOPS_OBSERVATION_WINDOW: ${{ vars.SECOPS_OBSERVATION_WINDOW }}
+      SECOPS_APPROVAL_TIMEOUT: ${{ vars.SECOPS_APPROVAL_TIMEOUT }}
+      SECOPS_PROMOTION_TIMEOUT: ${{ vars.SECOPS_PROMOTION_TIMEOUT }}
+      SECOPS_RULE_TTL_DAYS: ${{ vars.SECOPS_RULE_TTL_DAYS }}
+      SECOPS_FOUR_EYES: ${{ vars.SECOPS_FOUR_EYES }}
+      SECOPS_GATEWAY_HOSTNAME: ${{ vars.SECOPS_GATEWAY_HOSTNAME }}
+      SECOPS_TEAM_DOMAIN: ${{ vars.SECOPS_TEAM_DOMAIN }}
+      SECOPS_ACCESS_AUD: ${{ vars.SECOPS_ACCESS_AUD }}
+      SECOPS_SCHEDULED_ZONES: ${{ vars.SECOPS_SCHEDULED_ZONES }}
+      SECOPS_APPROVERS: ${{ vars.SECOPS_APPROVERS }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run deploy

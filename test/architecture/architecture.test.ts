@@ -1,0 +1,213 @@
+// The privilege split and the safe defaults, checked against what `cf build` actually
+// produces (built with no SECOPS_* variables, as a fresh clone would be), plus rules on
+// where code may live. If one of these fails, a change crossed a boundary the design
+// depends on; fix the change, not the test.
+import { execFileSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { beforeAll, describe, expect, it } from "vitest";
+import { HARNESS_PREFIX } from "../../packages/shared/src/formats.ts";
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+const WORKERS = { broker: "workers/cf-api", orchestrator: "workers/orchestrator", gateway: "workers/gateway" } as const;
+type WorkerKey = keyof typeof WORKERS;
+
+interface Binding {
+	type: string;
+	value?: string;
+	worker?: string;
+	[key: string]: unknown;
+}
+
+interface WorkerConfig {
+	name: string;
+	workersDev?: boolean;
+	previewUrls?: boolean;
+	domains?: unknown[];
+	routes?: unknown[];
+	triggers?: Array<{ type: string; schedule?: string; [key: string]: unknown }>;
+	access?: unknown;
+	env: Record<string, Binding>;
+}
+
+const configs = {} as Record<WorkerKey, WorkerConfig>;
+
+/** The environment of a fresh clone: no account-specific build variables. */
+function cleanEnv(): NodeJS.ProcessEnv {
+	return Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("SECOPS_")));
+}
+
+beforeAll(() => {
+	for (const [key, dir] of Object.entries(WORKERS) as Array<[WorkerKey, string]>) {
+		const cwd = join(root, dir);
+		execFileSync("npx", ["cf", "build"], { cwd, env: cleanEnv(), stdio: "pipe" });
+		configs[key] = JSON.parse(readFileSync(join(cwd, ".cloudflare/output/v1/workers/default/worker.config.json"), "utf8"));
+	}
+});
+
+const bindingsOfType = (c: WorkerConfig, type: string) => Object.entries(c.env).filter(([, b]) => b.type === type).map(([name]) => name).sort();
+const text = (c: WorkerConfig, name: string) => c.env[name]?.value;
+
+describe("privilege split (resolved build configuration)", () => {
+	it("keeps the broker and the orchestrator private: no workers.dev, Preview URLs, routes, domains or fetch triggers", () => {
+		for (const key of ["broker", "orchestrator"] as const) {
+			const c = configs[key];
+			expect(c.workersDev, key).toBe(false);
+			expect(c.previewUrls, key).toBe(false);
+			expect(c.domains ?? [], key).toEqual([]);
+			expect(c.routes ?? [], key).toEqual([]);
+			expect((c.triggers ?? []).filter((t) => t.type !== "scheduled"), key).toEqual([]);
+		}
+	});
+
+	it("gives the gateway no hostname until one is configured, and no workers.dev or Preview URLs", () => {
+		const c = configs.gateway;
+		expect(c.workersDev).toBe(false);
+		expect(c.previewUrls).toBe(false);
+		expect(c.domains ?? []).toEqual([]);
+		expect(c.routes ?? []).toEqual([]);
+	});
+
+	it("puts Cloudflare API tokens in the broker only, and no secrets at all in the orchestrator", () => {
+		expect(bindingsOfType(configs.broker, "secret")).toEqual(["APPROVAL_KEY", "CF_READ_TOKEN", "CF_WRITE_TOKEN"]);
+		expect(bindingsOfType(configs.orchestrator, "secret")).toEqual([]);
+		expect(bindingsOfType(configs.gateway, "secret")).toEqual(["APPROVAL_KEY", "WEBHOOK_SECRET"]);
+	});
+
+	it("lets only the orchestrator reach the broker, and the gateway only the orchestrator", () => {
+		const targets = (c: WorkerConfig) => Object.values(c.env).filter((b) => b.type === "worker").map((b) => b.worker);
+		expect(targets(configs.gateway)).toEqual(["secops-orchestrator"]);
+		expect(targets(configs.orchestrator)).toEqual(["secops-cf-api"]);
+		expect(targets(configs.broker)).toEqual([]);
+	});
+
+	it("gives only the orchestrator storage and models", () => {
+		for (const type of ["d1", "r2", "ai", "workflow"]) {
+			expect(bindingsOfType(configs.gateway, type), type).toEqual([]);
+			expect(bindingsOfType(configs.broker, type), type).toEqual([]);
+			expect(bindingsOfType(configs.orchestrator, type).length, type).toBe(1);
+		}
+	});
+
+	it("uses the same harness prefix in the broker as in @secops/shared", () => {
+		expect(text(configs.broker, "HARNESS_PREFIX")).toBe(HARNESS_PREFIX);
+	});
+
+	it("runs the weekly review on the schedule the gateway handles", () => {
+		// Read from source: the gateway module needs Workers types, this suite runs in Node.
+		const handled = readFileSync(join(root, "workers/gateway/src/intake/schedule.ts"), "utf8").match(/export const WEEKLY_REVIEW_CRON = "([^"]+)"/)?.[1];
+		expect(handled).toBeDefined();
+		expect(configs.gateway.triggers).toEqual([{ type: "scheduled", schedule: handled }]);
+	});
+});
+
+describe("safe defaults (a fresh clone changes nothing)", () => {
+	it("starts the broker read-only with no managed zones", () => {
+		expect(text(configs.broker, "BROKER_MODE")).toBe("read_only");
+		expect(text(configs.broker, "MANAGED_ZONES")).toBe("");
+	});
+
+	it("starts the orchestrator in report-only mode with four-eyes on", () => {
+		expect(text(configs.orchestrator, "PROPOSALS_ENABLED")).toBe("false");
+		expect(text(configs.orchestrator, "ALLOWED_TEMPLATES")).toBe("");
+		expect(text(configs.orchestrator, "FOUR_EYES")).toBe("true");
+	});
+
+	it("refuses every UI request until Access is configured, and simulates no identity", () => {
+		expect(text(configs.gateway, "ACCESS_AUD")).toBe("");
+		expect(text(configs.gateway, "TEAM_DOMAIN")).toBe("");
+		expect(configs.gateway.access).toBeUndefined();
+	});
+
+	it("will not deploy with the local development identity set", () => {
+		let failure: { status: number; stderr: string } | null = null;
+		try {
+			execFileSync("node", ["scripts/deploy.mjs", "--dry-run"], { cwd: root, env: { ...cleanEnv(), SECOPS_DEV_ACCESS_EMAIL: "dev@example.com" }, stdio: "pipe" });
+		} catch (err) {
+			const e = err as { status: number; stderr: Buffer };
+			failure = { status: e.status, stderr: e.stderr.toString() };
+		}
+		expect(failure?.status).toBe(1);
+		expect(failure?.stderr).toContain("unset it before deploying");
+	});
+});
+
+// ── Source rules ──────────────────────────────────────────────────────────
+
+function sourceFiles(dir: string): string[] {
+	const out: string[] = [];
+	for (const entry of readdirSync(dir)) {
+		const full = join(dir, entry);
+		if (statSync(full).isDirectory()) out.push(...sourceFiles(full));
+		else if (/\.(ts|js|mjs)$/.test(entry)) out.push(full);
+	}
+	return out;
+}
+
+/** Source without comments, so a comment that mentions a rule does not trip it. */
+function code(file: string): string {
+	return readFileSync(file, "utf8")
+		.replace(/\/\*[\s\S]*?\*\//g, "")
+		.replace(/(^|[^:"'`])\/\/.*$/gm, "$1");
+}
+
+const src = (key: WorkerKey) => sourceFiles(join(root, WORKERS[key], "src"));
+const rel = (file: string) => relative(root, file);
+
+describe("source rules", () => {
+	it("calls a model in exactly one place, analyze/model.ts, and never offers it tools", () => {
+		const callers = (Object.keys(WORKERS) as WorkerKey[]).flatMap(src).filter((f) => /\b(ai|AI)\.run\s*\(/.test(code(f)));
+		expect(callers.map(rel)).toEqual(["workers/orchestrator/src/analyze/model.ts"]);
+		expect(code(join(root, "workers/orchestrator/src/analyze/model.ts"))).not.toMatch(/\btools\s*:/);
+		// The AI binding is read in one place and handed to the analysis as a narrow runner.
+		const readers = src("orchestrator").filter((f) => /\benv\.AI\b(?!_)/.test(code(f)));
+		expect(readers.map(rel)).toEqual(["workers/orchestrator/src/workflow.ts"]);
+	});
+
+	it("gives the orchestrator no direct network access: everything goes through the broker", () => {
+		for (const file of src("orchestrator")) {
+			const body = code(file).replace(/^\s*(override\s+)?(async\s+)?fetch\s*\(\)/gm, "");
+			expect(body, rel(file)).not.toMatch(/(?<![\w.])fetch\s*\(|\b(globalThis|self)\.fetch\b/);
+			expect(body, rel(file)).not.toMatch(/cloudflare:sockets|\bconnect\s*\(/);
+		}
+	});
+
+	it("never imports code across Worker folders; @secops/shared is the only shared code", () => {
+		for (const key of Object.keys(WORKERS) as WorkerKey[]) {
+			const base = join(root, WORKERS[key]);
+			for (const file of src(key)) {
+				for (const [, spec] of code(file).matchAll(/\bfrom\s+["']([^"']+)["']|import\s*\(\s*["']([^"']+)["']/g)) {
+					if (!spec) continue;
+					expect(spec, `${rel(file)} imports ${spec}`).not.toMatch(/^secops-(cf-api|orchestrator|gateway)/);
+					if (spec.startsWith(".")) expect(resolve(dirname(file), spec).startsWith(`${base}/`), `${rel(file)} imports ${spec}`).toBe(true);
+				}
+			}
+		}
+	});
+
+	it("keeps tokens out of the gateway and the orchestrator", () => {
+		for (const file of [...src("gateway"), ...src("orchestrator")]) {
+			expect(code(file), rel(file)).not.toMatch(/CF_(READ|WRITE)_TOKEN|CLOUDFLARE_API_TOKEN|api\.cloudflare\.com/);
+		}
+		for (const file of src("gateway")) expect(code(file), rel(file)).not.toMatch(/\bCF_API\b/);
+	});
+
+	it("lets the broker send only GET, POST and PATCH to the Cloudflare API", () => {
+		expect(code(join(root, "workers/cf-api/src/http.ts"))).toMatch(/export type Method = "GET" \| "POST" \| "PATCH";/);
+		for (const file of src("broker")) expect(code(file), rel(file)).not.toMatch(/method:\s*["'](PUT|DELETE)["']/);
+	});
+
+	it("ships an example for every secret, and commits no real .dev.vars", () => {
+		for (const [key, secrets] of [
+			["broker", ["CF_READ_TOKEN", "CF_WRITE_TOKEN", "APPROVAL_KEY"]],
+			["gateway", ["WEBHOOK_SECRET", "APPROVAL_KEY"]],
+		] as const) {
+			const example = readFileSync(join(root, WORKERS[key], ".dev.vars.example"), "utf8");
+			for (const name of secrets) expect(example, `${key} ${name}`).toMatch(new RegExp(`^${name}=$`, "m"));
+		}
+		const ignore = readFileSync(join(root, ".gitignore"), "utf8");
+		expect(ignore).toMatch(/^\.dev\.vars\*$/m);
+		expect(existsSync(join(root, "workers/orchestrator/.dev.vars.example"))).toBe(false);
+	});
+});

@@ -1,0 +1,108 @@
+// Identity comes from Cloudflare Access only. Tokens are signed with a key generated in
+// the test and verified against the certs endpoint (served by MSW), as in production.
+import { env } from "cloudflare:workers";
+import { describe, expect, it, vi } from "vitest";
+import { identify, teamHost } from "../src/access.ts";
+import { accessToken } from "./access-keys.ts";
+import { AUD, TEAM } from "./bindings.ts";
+import { fake, request } from "./helpers.ts";
+
+const withToken = (token: string) => new Request("https://secops.example.com/cases", { headers: { "Cf-Access-Jwt-Assertion": token } });
+const noCtx = {};
+const now = () => Math.floor(Date.now() / 1000);
+
+describe("Access token verification", () => {
+	it("accepts a valid token and takes the email from it, lower-cased", async () => {
+		const result = await identify(withToken(await accessToken("Bob@Example.com")), env, noCtx);
+		expect(result).toEqual({ ok: true, identity: { email: "bob@example.com", via: "jwt" } });
+	});
+
+	it.each([
+		["a wrong audience", { claims: { aud: ["another-application"] } }, "wrong audience"],
+		["a wrong issuer", { claims: { iss: "https://evil.cloudflareaccess.com" } }, "wrong issuer"],
+		["an expired token", { claims: { exp: now() - 120 } }, "expired"],
+		["a token not yet valid", { claims: { nbf: now() + 600 } }, "not yet valid"],
+		["a signature by another key", { rogue: true }, "bad signature"],
+		["an unknown key ID", { kid: "not-a-key" }, "unknown signing key"],
+		["the none algorithm", { alg: "none" }, "unexpected algorithm"],
+		["HS256", { alg: "HS256" }, "unexpected algorithm"],
+	])("rejects %s", async (_name, opts, reason) => {
+		expect(await identify(withToken(await accessToken("bob@example.com", opts)), env, noCtx)).toEqual({ ok: false, reason });
+	});
+
+	it("rejects malformed tokens and service tokens, which carry no email", async () => {
+		expect(await identify(withToken("not.a.jwt!"), env, noCtx)).toEqual({ ok: false, reason: "malformed token" });
+		expect(await identify(withToken("a.b"), env, noCtx)).toEqual({ ok: false, reason: "malformed token" });
+		expect(await identify(withToken(await accessToken(null)), env, noCtx)).toEqual({ ok: false, reason: "the Access token has no email" });
+		expect(await identify(new Request("https://secops.example.com/cases"), env, noCtx)).toEqual({ ok: false, reason: "no Access token" });
+	});
+
+	it("fails closed when Access is not configured", async () => {
+		const token = await accessToken("bob@example.com");
+		expect(await identify(withToken(token), { ...env, ACCESS_AUD: "" }, noCtx)).toEqual({ ok: false, reason: "ACCESS_AUD is not configured" });
+		expect(await identify(withToken(token), { ...env, TEAM_DOMAIN: "https://evil.example" }, noCtx)).toEqual({ ok: false, reason: "TEAM_DOMAIN is not configured" });
+	});
+
+	it("only accepts a team domain on cloudflareaccess.com", () => {
+		expect(teamHost(`https://${TEAM}/`)).toBe(TEAM);
+		expect(teamHost(TEAM.toUpperCase())).toBe(TEAM);
+		expect(teamHost("team.cloudflareaccess.com.evil.example")).toBeNull();
+		expect(teamHost("https://evil.example/team.cloudflareaccess.com")).toBeNull();
+		expect(teamHost("")).toBeNull();
+	});
+});
+
+describe("ctx.access", () => {
+	const ctx = (aud: string, email?: string) => ({
+		access: { aud, getIdentity: async () => (email ? ({ email } as CloudflareAccessIdentity) : undefined) },
+	});
+
+	it("uses the runtime's Access identity when it is for this application", async () => {
+		const result = await identify(new Request("https://secops.example.com/cases"), env, ctx(AUD, "Carol@Example.com"));
+		expect(result).toEqual({ ok: true, identity: { email: "carol@example.com", via: "ctx.access" } });
+		expect(await identify(new Request("https://secops.example.com/cases"), env, ctx(AUD))).toEqual({ ok: false, reason: "the Access identity has no email" });
+	});
+
+	it("ignores ctx.access for another application and falls back to the token", async () => {
+		const result = await identify(new Request("https://secops.example.com/cases"), env, ctx("another-application", "carol@example.com"));
+		expect(result).toEqual({ ok: false, reason: "no Access token" });
+	});
+});
+
+describe("the UI requires Access", () => {
+	it("refuses every UI path without a valid token, before calling the orchestrator", async () => {
+		const caseId = crypto.randomUUID();
+		for (const path of ["/", "/cases", "/cases/new", `/cases/${caseId}`, `/cases/${caseId}/evidence/1/ev-intel`, "/style.css"]) {
+			const response = await request(path, { as: null });
+			expect(response.status, path).toBe(403);
+			expect(await response.text()).toContain("Access required");
+		}
+		const expired = await accessToken("bob@example.com", { claims: { exp: now() - 3600 } });
+		expect((await request(`/cases/${caseId}`, { as: null, headers: { "Cf-Access-Jwt-Assertion": expired } })).status).toBe(403);
+		const reached = (await fake().__calls()).filter((c) => "caseId" in c && c.caseId === caseId);
+		expect(reached).toEqual([]);
+	});
+
+	it("never writes the Access token to the logs, accepted or refused", async () => {
+		const lines: string[] = [];
+		const capture = (...args: unknown[]) => void lines.push(args.map(String).join(" "));
+		const spies = (["log", "info", "warn", "error"] as const).map((level) => vi.spyOn(console, level).mockImplementation(capture));
+		try {
+			const good = await accessToken("bob@example.com");
+			const bad = await accessToken("bob@example.com", { claims: { aud: ["another-application"] } });
+			await request("/cases", { as: null, headers: { "Cf-Access-Jwt-Assertion": good } });
+			await request("/cases", { as: null, headers: { "Cf-Access-Jwt-Assertion": bad } });
+			expect(lines.some((l) => l.includes("access denied"))).toBe(true);
+			for (const token of [good, bad]) {
+				for (const part of token.split(".")) expect(lines.join("\n")).not.toContain(part);
+			}
+		} finally {
+			for (const spy of spies) spy.mockRestore();
+		}
+	});
+
+	it("ignores identity claimed in headers other than the Access token", async () => {
+		const response = await request("/cases", { as: null, headers: { "Cf-Access-Authenticated-User-Email": "bob@example.com", "X-Forwarded-User": "bob" } });
+		expect(response.status).toBe(403);
+	});
+});

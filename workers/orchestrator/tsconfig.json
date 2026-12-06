@@ -1,0 +1,9 @@
+{
+	"extends": "../../tsconfig.base.json",
+	"compilerOptions": {
+		// esnext.disposable: tests release Workflow introspectors with `await using`.
+		"lib": ["es2024", "esnext.disposable"],
+		"types": ["@cloudflare/vitest-plugin/types"]
+	},
+	"include": ["src", "test", "cloudflare.config.ts", ".cloudflare/types"]
+}

@@ -1,0 +1,29 @@
+{
+	"name": "secops-orchestrator",
+	"version": "0.1.0",
+	"private": true,
+	"description": "Orchestrator: runs each case as a Workflow. Private, no secrets.",
+	"type": "module",
+	"scripts": {
+		"dev": "cf dev",
+		"build": "cf build",
+		"deploy": "node scripts/d1-migrate.mjs --if-exists && cf deploy && node scripts/d1-migrate.mjs",
+		"deploy:dry-run": "cf deploy --dry-run",
+		"types": "cf workers types",
+		"typecheck": "cf workers types && tsc -p tsconfig.json --noEmit",
+		"test": "vp test run"
+	},
+	"dependencies": {
+		"@secops/shared": "*",
+		"zod": "^4.6.7"
+	},
+	"devDependencies": {
+		"@cloudflare/vite-plugin": "^2.0.0-rc.9",
+		"@cloudflare/vitest-plugin": "^1.10.3",
+		"cf": "^1.0.0-rc.7",
+		"typescript": "^7.0.2",
+		"vite": "npm:@voidzero-dev/vite-plus-core@1.4.0",
+		"vite-plus": "1.4.0",
+		"vitest": "5.0.5"
+	}
+}

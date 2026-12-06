@@ -1,0 +1,37 @@
+// Collector registry. Adding a source is one file and one line here. Order matters:
+// intel enriches the clients found by security-events.
+import { errorMessage, isRetryableBrokerError } from "@secops/shared";
+import type { EvidenceDraft } from "../evidence-store.ts";
+import { notChecked, type CollectContext, type Collector } from "./common.ts";
+import { intel } from "./intel.ts";
+import { rules } from "./rules.ts";
+import { securityEvents } from "./security-events.ts";
+import { threatEvents } from "./threat-events.ts";
+import { trafficBaseline } from "./traffic-baseline.ts";
+import { zeroWire } from "./zero-wire.ts";
+
+export type { CollectContext, Collector } from "./common.ts";
+
+export const COLLECTORS: readonly Collector[] = [securityEvents, trafficBaseline, rules, intel, threatEvents, zeroWire];
+
+export function collectorsFor(params: CollectContext["params"]): Collector[] {
+	return COLLECTORS.filter((c) => c.appliesTo(params));
+}
+
+/**
+ * Runs one collector. Retryable failures (rate limits, busy, network) are rethrown while
+ * the Workflow step has attempts left; after that, or for any other failure, the source
+ * is recorded as not_checked with the reason. Nothing is dropped silently.
+ */
+export async function runCollector(
+	collector: Collector,
+	ctx: CollectContext,
+	attempt: { current: number; max: number },
+): Promise<EvidenceDraft[]> {
+	try {
+		return await collector.collect(ctx);
+	} catch (err) {
+		if (isRetryableBrokerError(err) && attempt.current < attempt.max) throw err;
+		return [notChecked(collector.fallbackId, collector.source, "-", `collector failed: ${errorMessage(err)}`, ctx.now)];
+	}
+}

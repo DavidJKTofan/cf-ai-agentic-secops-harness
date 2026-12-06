@@ -1,0 +1,41 @@
+{
+	"name": "cf-ai-agentic-secops-harness",
+	"version": "0.1.0",
+	"private": true,
+	"description": "Evidence-grounded agentic SecOps harness on Cloudflare: three Workers split by privilege, a Workflow, a Durable Object, D1, R2 and Workers AI.",
+	"type": "module",
+	"workspaces": [
+		"packages/*",
+		"workers/*"
+	],
+	"scripts": {
+		"dev": "node scripts/dev.mjs",
+		"build": "npm run build --workspace workers/cf-api --workspace workers/orchestrator --workspace workers/gateway",
+		"types": "npm run types --workspaces --if-present",
+		"typecheck": "npm run typecheck --workspaces --if-present && tsc -p test/architecture/tsconfig.json",
+		"test": "npm run types && vp test run",
+		"test:watch": "vp test",
+		"check": "npm run typecheck && npm test",
+		"deploy": "node scripts/deploy.mjs",
+		"deploy:dry-run": "node scripts/deploy.mjs --dry-run"
+	},
+	"devDependencies": {
+		"@cloudflare/vite-plugin": "^2.0.0-rc.9",
+		"@cloudflare/vitest-plugin": "^1.10.3",
+		"@msw/cloudflare": "^0.2.0",
+		"@types/node": "^26.6.11",
+		"cf": "^1.0.0-rc.7",
+		"msw": "^3.0.9",
+		"typescript": "^7.0.2",
+		"vite": "npm:@voidzero-dev/vite-plus-core@1.4.0",
+		"vite-plus": "1.4.0",
+		"vitest": "5.0.5"
+	},
+	"overrides": {
+		"vite": "npm:@voidzero-dev/vite-plus-core@1.4.0",
+		"vitest": "5.0.5"
+	},
+	"engines": {
+		"node": "^22.23.0 || ^24.22.0 || ^26.12.0"
+	}
+}

@@ -1,0 +1,56 @@
+// secops-gateway: the only public Worker. It takes alerts (webhook), Zero Wire cases
+// (form), a weekly Cron Trigger and approval decisions. It holds no Cloudflare API token
+// and has no binding to the broker: it can only open cases and pass signed decisions to
+// the orchestrator.
+//
+// Everything except /webhooks/ must sit behind a Cloudflare Access application. The
+// gateway also verifies the Access token itself, so a missing Access policy fails closed.
+//
+// Safe defaults: no hostname (nothing is reachable until you set SECOPS_GATEWAY_HOSTNAME),
+// no scheduled zones, any Access-authenticated user may decide unless APPROVERS is set.
+import { bindings, defineConfig, triggers } from "cf/config";
+import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
+
+const buildEnv = (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env ?? {};
+/** A build-time variable; unset and empty both mean "use the default" (CI passes unset variables as ""). */
+const setting = (name: string, fallback: string): string => buildEnv[name]?.trim() || fallback;
+
+const hostname = setting("SECOPS_GATEWAY_HOSTNAME", "");
+// Local development only: simulates Access in `cf dev` with this identity. Ignored in
+// production, and scripts/deploy.mjs refuses to deploy while it is set.
+const devEmail = setting("SECOPS_DEV_ACCESS_EMAIL", "");
+const DEV_AUD = "secops-local-dev";
+
+export default defineConfig({
+	worker: {
+		name: "secops-gateway",
+		compatibilityDate: "2026-11-27",
+		compatibilityFlags: ["nodejs_compat"],
+		entrypoint,
+		workersDev: false,
+		previewUrls: false,
+		...(hostname ? { domains: [hostname] } : {}),
+		// Weekly review of every zone in SCHEDULED_ZONES, plus rollback cases for expired
+		// harness rules. Must match WEEKLY_REVIEW_CRON in src/intake/schedule.ts.
+		triggers: [triggers.scheduled({ schedule: "0 6 * * 1" })],
+		...(devEmail ? { access: { dev: { aud: DEV_AUD, identity: { email: devEmail, name: "Local developer" } } } } : {}),
+		observability: {
+			enabled: true,
+			logs: { enabled: true, invocationLogs: true },
+			traces: { enabled: true },
+		},
+		env: {
+			CASES: bindings.worker({ worker: "secops-orchestrator" }),
+			// Your Access team domain, for example "yourteam.cloudflareaccess.com".
+			TEAM_DOMAIN: bindings.text(setting("SECOPS_TEAM_DOMAIN", "")),
+			// The Access application's audience (AUD) tag. Empty: every UI request is refused.
+			ACCESS_AUD: bindings.text(setting("SECOPS_ACCESS_AUD", devEmail ? DEV_AUD : "")),
+			// Comma-separated zone IDs for the weekly review. Empty: no scheduled cases.
+			SCHEDULED_ZONES: bindings.text(setting("SECOPS_SCHEDULED_ZONES", "")),
+			// Comma-separated emails allowed to approve or reject. Empty: anyone Access lets in.
+			APPROVERS: bindings.text(setting("SECOPS_APPROVERS", "")),
+			WEBHOOK_SECRET: bindings.secret(),
+			APPROVAL_KEY: bindings.secret(),
+		},
+	},
+});

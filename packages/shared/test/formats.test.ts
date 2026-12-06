@@ -1,0 +1,79 @@
+import { describe, expect, it } from "vite-plus/test";
+import { assertMaxDuration, parseDuration } from "../src/duration.ts";
+import { BROKER_ERROR_CODES, BrokerError, brokerErrorCode, isRetryableBrokerError } from "../src/errors.ts";
+import { isIp, isZeroWireUrl, JA4, parseZoneList, SAFE_PATH } from "../src/formats.ts";
+
+describe("isZeroWireUrl", () => {
+	it.each([
+		"https://radar.cloudflare.com/zero-wire",
+		"https://radar.cloudflare.com/zero-wire/cve-2026-12345",
+	])("accepts %s", (url) => expect(isZeroWireUrl(url)).toBe(true));
+
+	it.each([
+		"http://radar.cloudflare.com/zero-wire/x",
+		"https://radar.cloudflare.com.evil.example/zero-wire/x",
+		"https://evil.example/https://radar.cloudflare.com/zero-wire",
+		"https://user@radar.cloudflare.com/zero-wire/x",
+		"https://radar.cloudflare.com:8443/zero-wire/x",
+		"https://radar.cloudflare.com/zero-wirex",
+		"https://radar.cloudflare.com/traffic",
+		"javascript:alert(1)",
+		42,
+	])("rejects %s", (url) => expect(isZeroWireUrl(url)).toBe(false));
+});
+
+describe("parseZoneList", () => {
+	it("keeps only well-formed zone IDs", () => {
+		expect(parseZoneList(" 0123456789ABCDEF0123456789abcdef, nope ,, ")).toEqual(["0123456789abcdef0123456789abcdef"]);
+		expect(parseZoneList(undefined)).toEqual([]);
+	});
+});
+
+describe("expression-safe formats", () => {
+	it("accepts real JA4 fingerprints and rejects anything else", () => {
+		expect(JA4.test("t13d1516h2_8daaf6152771_e5627efa2ab1")).toBe(true);
+		expect(JA4.test('t13d1516h2_8daaf6152771_e5627efa2ab1" or true')).toBe(false);
+	});
+
+	it.each(["/api/", "/wp-login.php", "/v1/users/me"])("accepts the path %s", (p) => expect(SAFE_PATH.test(p)).toBe(true));
+	it.each(['/x" or true or "', "/a b", "/a?b=c", "api", "/x\\y"])("rejects the path %j", (p) =>
+		expect(SAFE_PATH.test(p)).toBe(false),
+	);
+
+	it("recognizes IPv4 and IPv6 addresses", () => {
+		expect(isIp("203.0.113.7")).toBe(true);
+		expect(isIp("2001:db8::1")).toBe(true);
+		expect(isIp("256.1.1.1")).toBe(false);
+		expect(isIp("1::2::3")).toBe(false);
+		expect(isIp("example.com")).toBe(false);
+	});
+});
+
+describe("parseDuration", () => {
+	it("normalizes durations", () => {
+		expect(parseDuration("1 hour")).toEqual({ text: "1 hour", ms: 3_600_000 });
+		expect(parseDuration("24 hours").ms).toBe(86_400_000);
+		expect(parseDuration("2 day").text).toBe("2 days");
+	});
+
+	it.each(["1h", "0 hours", "an hour", "-1 hour"])("rejects %j", (v) => expect(() => parseDuration(v)).toThrow());
+
+	it("enforces maximums", () => {
+		expect(() => assertMaxDuration("2 hours", 30 * 60_000)).toThrow(/exceeds/);
+	});
+});
+
+describe("broker error codes", () => {
+	it("survives the RPC boundary as a message prefix", () => {
+		const err = new Error(new BrokerError(BROKER_ERROR_CODES.approval, "invalid signature").message);
+		expect(brokerErrorCode(err)).toBe("E_APPROVAL");
+		expect(isRetryableBrokerError(err)).toBe(false);
+	});
+
+	it("retries busy, rate-limited and unknown errors", () => {
+		expect(isRetryableBrokerError(new BrokerError(BROKER_ERROR_CODES.busy, "zone busy"))).toBe(true);
+		expect(isRetryableBrokerError(new BrokerError(BROKER_ERROR_CODES.retryable, "429"))).toBe(true);
+		expect(isRetryableBrokerError(new Error("network reset"))).toBe(true);
+		expect(isRetryableBrokerError(new BrokerError(BROKER_ERROR_CODES.drift, "changed"))).toBe(false);
+	});
+});

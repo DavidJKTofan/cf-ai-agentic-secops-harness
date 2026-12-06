@@ -1,0 +1,22 @@
+{
+	"name": "@secops/shared",
+	"version": "0.1.0",
+	"private": true,
+	"description": "Types, contracts and the signed approval format shared by the three harness Workers.",
+	"type": "module",
+	"exports": {
+		".": "./src/index.ts",
+		"./approval": "./src/approval.ts",
+		"./types": "./src/types.ts",
+		"./contracts": "./src/contracts.ts"
+	},
+	"scripts": {
+		"typecheck": "tsc -p tsconfig.json"
+	},
+	"devDependencies": {
+		"@types/node": "^26.6.11",
+		"typescript": "^7.0.2",
+		"vite-plus": "1.4.0",
+		"vitest": "5.0.5"
+	}
+}

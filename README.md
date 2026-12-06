@@ -1,0 +1,249 @@
+# Agentic SecOps Blue Team Harness on Cloudflare
+
+An evidence-grounded harness that lets AI models help a security team triage WAF alerts and propose rule changes, without being able to change anything on their own. It runs on Cloudflare Workers, Workflows, Durable Objects, D1, R2, Workers AI and AI Gateway.
+
+This repository is the reference implementation of the article [Defending Against Agentic AI Attacks with Cloudflare](https://davidtofan.com/articles/defending-against-agentic-ai-attacks-cloudflare/) and its [build specification](https://davidtofan.com/docs/agentic-secops-harness-guide.md).
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/DavidJKTofan/cf-ai-agentic-secops-harness)
+
+> [!NOTE]
+> A Deploy button deploys one Worker, configured with Wrangler. This project has three Workers configured with the new [`cf` CLI](https://developers.cloudflare.com/cf/) and must deploy them in order, so the button is untested here. The supported path is [Deploy with the cf CLI](#deploy-with-the-cf-cli).
+
+> [!WARNING]
+> This harness can change WAF rules on your zones once you turn that on. It ships report-only. Start on a test zone, read [Rollout](#rollout), and keep a person in the loop for every change. It is provided as is, without warranty.
+
+## How it works
+
+```mermaid
+flowchart LR
+    subgraph Sources
+        N[Notifications<br/>webhook]
+        Z[Analyst:<br/>Zero Wire form]
+        C[Cron:<br/>weekly review]
+    end
+    A[Approver<br/>via Access]
+
+    subgraph gateway["secops-gateway (public, behind Access)"]
+        G[intake · UI · signs decisions]
+    end
+    subgraph orchestrator["secops-orchestrator (private, no secrets)"]
+        W[SecOpsCase Workflow]
+    end
+    subgraph broker["secops-cf-api (private, holds the tokens)"]
+        B[read · dry run · apply]
+        L[(ZoneChangeLock<br/>Durable Object)]
+    end
+
+    N --> G
+    Z --> G
+    C --> G
+    A --> G
+    G -- "openCase / decide (RPC)" --> W
+    W -- "reads, dry runs, signed writes (RPC)" --> B
+    B --- L
+    B --> API[Cloudflare API]
+    W --> D1[(D1: cases, proposals,<br/>approvals, audit)]
+    W --> R2[(R2: evidence,<br/>never overwritten)]
+    W --> AI[Workers AI<br/>via AI Gateway]
+```
+
+Every case is one [Workflow](https://developers.cloudflare.com/workflows/) instance:
+
+1. **Collect.** One step per source (security events, traffic baseline, rulesets, IP and ASN intel, Threat Events, the Zero Wire briefing). Each item is redacted, stored once in R2 with its SHA-256, and indexed in D1 with a status: `match`, `no_match`, `absence_supported` or `not_checked`. `not_checked` never counts as "nothing found".
+2. **Analyze.** Four specialists (traffic, configuration, intelligence, exposure) run in parallel, each a single JSON Mode model call with no tools. They see only evidence facts, delimited as untrusted data.
+3. **Validate.** Code, not a model, drops every claim that cites nothing, cites an unknown item, relies on `not_checked` evidence, or claims absence without `absence_supported` evidence. Template parameters must appear in the cited evidence. Synthesis is deterministic.
+4. **Propose.** The model may only pick a template (T1–T4) and parameters; code renders the rule, always in Log first, with a description prefix the broker enforces.
+5. **Dry run.** The broker sends the exact body with `?dry_run=true`. A failure ends the case without asking anyone.
+6. **Approve.** A person reviews the evidence, the exact request and a diff in the gateway UI. The gateway signs the decision with `APPROVAL_KEY`; the broker verifies it again before writing.
+7. **Observe, then promote or roll back.** After the observation window, both next steps are rendered and dry-run. A second signed decision promotes the rule to Block or rolls it back. Timeouts never escalate.
+8. **Expire.** The weekly Cron opens a rollback case for every harness rule past its expiry; disabling it needs a signed approval too.
+
+## The privilege split
+
+| Worker | Reachable from | Holds | Can |
+|---|---|---|---|
+| `secops-gateway` | The internet, through one hostname behind [Access](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/) (only the webhook path is excluded) | `WEBHOOK_SECRET`, `APPROVAL_KEY` | Open cases, show them, sign decisions. Binds only to the orchestrator. |
+| `secops-orchestrator` | The gateway's service binding only | Nothing secret | Run the Workflow, store evidence in R2 and D1, call models through AI Gateway, call the broker. No direct network access. |
+| `secops-cf-api` | The orchestrator's service binding only | `CF_READ_TOKEN`, `CF_WRITE_TOKEN`, `APPROVAL_KEY` | Fixed, validated reads. Writes only harness-owned rules (POST or PATCH, never PUT or DELETE), only with a valid signed approval, one at a time per zone, after a matching dry run, within an hourly budget. |
+
+`test/architecture` checks this split against the configuration `cf build` produces, so a change that crosses a boundary fails CI.
+
+## Safe defaults
+
+A fresh deploy changes nothing:
+
+- **Broker:** `BROKER_MODE=read_only` and no managed zones, so every read is refused and collectors record `not_checked`.
+- **Orchestrator:** proposals are off (`report_only`), no templates are allowed, and four-eyes is on.
+- **Gateway:** it has no hostname, and with no Access audience configured every UI request is refused. No zones are scheduled.
+
+## Repository layout
+
+```text
+packages/shared/        @secops/shared: types, RPC contracts, the signed approval format, input formats, logger
+workers/cf-api/         secops-cf-api: the broker (read.ts, graphql.ts, policy.ts, write.ts, zone-lock.ts)
+workers/orchestrator/   secops-orchestrator: workflow.ts, collect/, analyze/ (model.ts is the only model call),
+                        validate.ts, propose/ (templates T1–T4), migrations/, LESSONS.md
+workers/gateway/        secops-gateway: access.ts, intake/ (webhook, Zero Wire, schedule), ui/ (no JavaScript)
+test/architecture/      guardrails on the privilege split, safe defaults and where code may live
+scripts/                dev.mjs (three local dev servers), deploy.mjs (ordered deploy, --dry-run)
+```
+
+Each Worker has its own `cloudflare.config.ts`, tests and `package.json`, and is tested and deployed on its own. They share code only through `@secops/shared`.
+
+## Requirements
+
+- Node.js 22.23+, 24.22+ or 26.12+, and npm.
+- A Cloudflare account, and zones to protect. Check the [Workflows](https://developers.cloudflare.com/workflows/reference/limits/), [Durable Objects](https://developers.cloudflare.com/durable-objects/platform/limits/) and Workers AI limits for your plan.
+- Some inputs and templates use fields that need specific plans. For example, JA4 fingerprints need [Bot Management](https://developers.cloudflare.com/bots/), and Threat Events needs Cloudforce One. A source you are not entitled to is recorded as `not_checked`, and a rule your zone cannot run fails its dry run.
+
+## Run it locally
+
+```bash
+npm ci
+```
+
+```bash
+npm test
+```
+
+Copy each `.dev.vars.example` to `.dev.vars` in the same folder (`workers/cf-api`, `workers/gateway`) and fill in values, then:
+
+```bash
+npm run dev
+```
+
+This starts the gateway on http://localhost:5173 (broker on 5174, orchestrator on 5175), applies the orchestrator's D1 migrations locally, and simulates Access with the identity `analyst@example.com` (set `SECOPS_DEV_ACCESS_EMAIL` to change it). Open a Zero Wire case from the UI to follow one end to end. Without tokens and managed zones, the broker refuses reads, so the case ends as `insufficient_evidence`. Workers AI has no local simulation: model calls need `npx cf auth login`.
+
+## Deploy with the cf CLI
+
+1. Sign in: `npx cf auth login` (or set `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` in CI).
+2. Set the [build variables](#configuration) for your account in your shell or CI. They are read when each Worker is built, so nothing account-specific is committed.
+3. Check everything without uploading anything:
+
+   ```bash
+   npm run deploy:dry-run
+   ```
+
+4. Deploy all three Workers in order (broker, orchestrator with its D1 migrations, gateway). `cf deploy` creates the `secops` D1 database and the `secops-evidence` R2 bucket on the first deploy.
+
+   ```bash
+   npm run deploy
+   ```
+
+5. Set the secrets. You are prompted for each value; never put them in files you commit.
+
+   ```bash
+   npx cf workers secrets update CF_READ_TOKEN --worker secops-cf-api
+   ```
+
+   ```bash
+   npx cf workers secrets update APPROVAL_KEY --worker secops-cf-api
+   ```
+
+   ```bash
+   npx cf workers secrets update APPROVAL_KEY --worker secops-gateway
+   ```
+
+   ```bash
+   npx cf workers secrets update WEBHOOK_SECRET --worker secops-gateway
+   ```
+
+   Use the same random `APPROVAL_KEY` (at least 32 characters) for both Workers. Create the API tokens yourself in the dashboard, account-owned, scoped to the managed zones, with an expiry. The permissions are listed in `workers/cf-api/.dev.vars.example`. Add `CF_WRITE_TOKEN` only when you move past report-only.
+
+6. Create an [AI Gateway](https://developers.cloudflare.com/ai-gateway/) named `secops` (or set `SECOPS_AI_GATEWAY_ID`) for logging, rate limiting and caching of model calls.
+7. Protect the gateway. Set `SECOPS_GATEWAY_HOSTNAME`, then create an Access application for that hostname, with a policy that allows only your approvers and requires strong MFA. Add a second, more specific application or policy that bypasses Access for `/webhooks/notifications` only. Set `SECOPS_TEAM_DOMAIN` (for example `yourteam.cloudflareaccess.com`) and `SECOPS_ACCESS_AUD` (the application's AUD tag), then deploy again. The gateway verifies the Access token itself, so a missing policy fails closed.
+8. Connect alerts. Create a [Notifications webhook](https://developers.cloudflare.com/notifications/get-started/configure-webhooks/) to `https://<your-hostname>/webhooks/notifications` with your `WEBHOOK_SECRET` as the secret, and subscribe the Security Events Alert or Advanced Security Events Alert to it. If an alert type does not name its zone in the payload, add `?zone=<zone ID>` to the URL. For Threat Events, add `&trigger=threat_events`.
+
+`.github/workflows/deploy.yml` runs the same deploy by hand from GitHub, in a `production` environment that you can protect with required reviewers. `.github/workflows/ci.yml` type checks, tests and dry-runs every push without credentials.
+
+To deploy with [Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/) instead, connect each Worker separately, with its folder as the root directory and `packages/shared/**` in its watch paths, and set the build variables on each.
+
+## Configuration
+
+Build variables (set when building; unset or empty means the default):
+
+| Variable | Worker | Default | Meaning |
+|---|---|---|---|
+| `SECOPS_MANAGED_ZONES` | broker | empty | Comma-separated zone IDs the harness may read and change |
+| `SECOPS_ACCOUNT_ID` | broker | empty | Needed for Intel and Threat Events reads |
+| `SECOPS_BROKER_MODE` | broker | `read_only` | `read_only` → `dry_run` → `apply` |
+| `SECOPS_MAX_CHANGES_PER_ZONE_PER_HOUR` | broker | `3` | Change budget per zone; rollbacks are always allowed |
+| `SECOPS_AI_GATEWAY_ID` | orchestrator | `secops` | AI Gateway for every model call |
+| `SECOPS_AI_MODEL` | orchestrator | `@cf/meta/llama-3.3-70b-instruct-fp8-fast` | Must support [JSON Mode](https://developers.cloudflare.com/workers-ai/features/json-mode/) |
+| `SECOPS_PROPOSALS_ENABLED` | orchestrator | `false` | `false` means report only |
+| `SECOPS_ALLOWED_TEMPLATES` | orchestrator | empty | Comma-separated, for example `T1_ratelimit_fingerprint_path` |
+| `SECOPS_OBSERVATION_WINDOW` | orchestrator | `1 hour` | How long a rule runs in Log before the next decision |
+| `SECOPS_APPROVAL_TIMEOUT` | orchestrator | `24 hours` | No decision in time means no |
+| `SECOPS_PROMOTION_TIMEOUT` | orchestrator | `72 hours` | No decision in time leaves the rule in Log |
+| `SECOPS_RULE_TTL_DAYS` | orchestrator | `14` | After this, the weekly review proposes disabling the rule |
+| `SECOPS_FOUR_EYES` | orchestrator | `true` | Whoever opened a case cannot approve it |
+| `SECOPS_GATEWAY_HOSTNAME` | gateway | empty | Custom domain for the gateway; empty means no public hostname |
+| `SECOPS_TEAM_DOMAIN` | gateway | empty | Access team domain |
+| `SECOPS_ACCESS_AUD` | gateway | empty | Access application AUD tag; empty refuses every UI request |
+| `SECOPS_SCHEDULED_ZONES` | gateway | empty | Zones for the weekly review (Mondays 06:00 UTC) |
+| `SECOPS_APPROVERS` | gateway | empty | Comma-separated emails allowed to decide; empty means anyone Access admits |
+
+Secrets: `CF_READ_TOKEN`, `CF_WRITE_TOKEN` and `APPROVAL_KEY` on the broker; `WEBHOOK_SECRET` and `APPROVAL_KEY` on the gateway. The orchestrator has none.
+
+## Rollout
+
+Move one stage at a time, and only when the reports match what your team would have concluded:
+
+1. **Report only** (the default). Set `SECOPS_MANAGED_ZONES` and `CF_READ_TOKEN`. Cases collect, analyze and report; nothing is proposed.
+2. **Proposals with dry runs.** Set `SECOPS_PROPOSALS_ENABLED=true`, allow one template (`SECOPS_ALLOWED_TEMPLATES`), set `SECOPS_BROKER_MODE=dry_run` and add `CF_WRITE_TOKEN`. Dry runs use the write token but change nothing; approvals are recorded but never applied.
+3. **Apply in Log.** Set `SECOPS_BROKER_MODE=apply`. Approved rules are created in Log only.
+4. **Promotion.** After observation, a second signed decision promotes a rule to Block or rolls it back. Enable more templates one at a time.
+
+After each closed case, a person may add a short lesson to `workers/orchestrator/LESSONS.md`; the analysis reads it as context on the next deploy.
+
+## Signed approvals
+
+The gateway signs each decision; the broker verifies it before any write, and the orchestrator only passes it along. Fields: `caseId`, `proposalId`, `stage`, `decision`, `requestSha256`, `approver` (from Access, never from a form), `expiresAt` (one hour) and `sig` (HMAC-SHA256 with `APPROVAL_KEY`, via Web Crypto).
+
+One deliberate difference from the build specification: the request hash is SHA-256 over the JSON array `[zoneId, rulesetId, ruleId or "new", body]`, and the signature is computed over a JSON array of the approval fields in a fixed order, instead of fields joined by newlines. A JSON array is unambiguous, so no field can smuggle a separator into the next one. See `packages/shared/src/approval.ts`.
+
+## Testing
+
+```bash
+npm run typecheck
+```
+
+```bash
+npm test
+```
+
+Tests run offline with the [Workers Vitest integration](https://developers.cloudflare.com/workers/testing/vitest-integration/): each Worker runs in workerd with its real `cloudflare.config.ts`. The broker's Cloudflare API is mocked with MSW. The orchestrator talks to a fake broker over its real service binding, and its Workflow is driven with `introspectWorkflow`. The gateway verifies real RS256 Access tokens against a key generated in the test.
+
+| Acceptance criterion (spec section 8) | Evidence |
+|---|---|
+| Only the broker has Cloudflare API tokens; the orchestrator has no secret bindings | `test/architecture`: "puts Cloudflare API tokens in the broker only…", "keeps tokens out of the gateway and the orchestrator" |
+| Orchestrator and broker have no routes; `workersDev` and `previewUrls` are false | `test/architecture`: "keeps the broker and the orchestrator private…" |
+| Exactly one file calls a model, with no `tools` | `test/architecture`: "calls a model in exactly one place…"; `orchestrator/test/model.test.ts`: "uses JSON Mode through AI Gateway, with no tools" |
+| The broker refuses any write without a valid signed approval for that request, stage and proposal | `cf-api/test/apply.test.ts`: "refuses without a matching signed approval, and writes nothing" (bad signature, expired, rejected, wrong stage, wrong proposal, changed body…) |
+| Every write is preceded by a successful dry run of the identical body | `cf-api/test/apply.test.ts`: "dry-runs, then applies the identical body once…", "refuses a request that has not passed a dry run" |
+| Prompts and logs never contain token values or Access JWTs | `orchestrator/test/evidence.test.ts`: "removes credential-shaped values…"; `model.test.ts`: "sends only facts…"; `shared/test/log.test.ts`; `gateway/test/access.test.ts`: "never writes the Access token to the logs…" |
+| Uncited claims are dropped; a case without valid claims ends as `insufficient_evidence` | `orchestrator/test/validate.test.ts`; `workflow.test.ts`: "closes as insufficient_evidence when no claim survives validation…" |
+| `not_checked` items never support an absence claim | `orchestrator/test/validate.test.ts`: "accepts absence only from absence_supported evidence" and the `not_checked` cases |
+| A second case on the same zone waits for the lock | `cf-api/test/apply.test.ts`: "throws busy while another case holds the zone's lock…"; `zone-lock.test.ts` |
+| Drift between the baseline and the live version aborts the deploy | `cf-api/test/apply.test.ts`: "aborts on drift…"; `workflow.test.ts`: "fails the deploy, without writing, when the ruleset drifted…" |
+| Rollback restores exactly `previous_json` | `cf-api/test/apply.test.ts`: "…a rollback restores exactly the previous JSON"; `propose.test.ts`: "rolls back by disabling the rule…" |
+| Approval timeouts leave the zone unchanged; promotion timeouts leave the rule in Log | `workflow.test.ts`: "treats an approval timeout as no…", "keeps the rule in Log when nobody promotes it in time" |
+| Approvals without a valid Access identity are rejected; a retried `apply()` never writes twice | `gateway/test/access.test.ts`, `decide.test.ts`: "signs the stored request as the Access user, never as a form field says"; `cf-api/test/apply.test.ts`: "returns the recorded result for a retried apply…" |
+
+## Not verified yet
+
+These depend on a real account and were not exercised by the offline tests. The dry run catches most of them before anything changes.
+
+- Whether the rate limiting rule's Log action accepts `mitigation_timeout` as T1 renders it.
+- The GraphQL dimension names used for JA4 in security events.
+- Where each Notifications alert type puts the zone in `data`. The gateway reads `zone_tag` or `zone_id` and falls back to `?zone=` on the webhook URL.
+- Whether `cf deploy` needs the declared secrets to exist before the first deploy.
+- The Deploy button with this three-Worker `cf` project.
+- `cf` is a release candidate (`1.0.0-rc.7`); commands and configuration may still change.
+
+## Operate
+
+- Follow one case across all three Workers in [Workers Logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/) by filtering on `caseId`. Each Workflow step's output is in the dashboard's Workflows view.
+- Ship each Worker on its own with [gradual deployments](https://developers.cloudflare.com/workers/versions-and-deployments/gradual-deployments/).
+- Rotate the API tokens and `APPROVAL_KEY` before they expire, and review token permissions whenever the scope changes.
+- Whoever can deploy the broker controls what it does: deploy through reviewed CI with a token scoped to these Workers.

@@ -1,0 +1,9 @@
+{
+	"extends": "../../tsconfig.base.json",
+	"compilerOptions": {
+		// Web Crypto, TextEncoder and fetch types; the code runs in Workers and in Node tests.
+		"lib": ["es2024", "webworker"],
+		"types": []
+	},
+	"include": ["src", "test"]
+}

@@ -1,0 +1,10 @@
+# Local development only. Copy to .dev.vars (git-ignored) and fill in values.
+# In production, set each secret with:
+#   npx cf workers secrets update <NAME> --worker secops-gateway
+#
+# The secret you enter when you create the Notifications webhook destination.
+# Cloudflare sends it in the cf-webhook-auth header. At least 16 characters.
+WEBHOOK_SECRET=
+# At least 32 random characters, identical in secops-cf-api. For example:
+#   node -e "console.log(crypto.randomBytes(32).toString('hex'))"
+APPROVAL_KEY=

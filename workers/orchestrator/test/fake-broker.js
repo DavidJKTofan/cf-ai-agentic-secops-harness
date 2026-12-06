@@ -1,0 +1,211 @@
+// A stand-in for secops-cf-api, run by Miniflare as an auxiliary Worker named
+// "secops-cf-api", so the orchestrator's real CF_API service binding reaches it over
+// RPC. Plain JavaScript with no imports: it is loaded as-is, without a build step.
+//
+// State is kept per zone, so test files can run in parallel: each test uses its own
+// zone ID. Tests drive it with __configure(zoneId, scenario), read __calls(zoneId)
+// and inspect __ruleset(zoneId, phase).
+import { WorkerEntrypoint } from "cloudflare:workers";
+
+const PHASES = ["http_request_firewall_custom", "http_ratelimit", "http_request_firewall_managed"];
+const CLOUDFLARE_MANAGED_RULESET = "efb7b8c949ac4650a09736fc376e9aee";
+const RULESET_IDS = {
+	http_request_firewall_custom: "2".repeat(32),
+	http_ratelimit: "1".repeat(32),
+	http_request_firewall_managed: "3".repeat(32),
+};
+const MANAGED_EXECUTE_RULE = "4".repeat(32);
+
+/** zoneId → { scenario, rulesets, calls, readFailures, nextRule } */
+const zones = new Map();
+
+function defaultRulesets() {
+	return {
+		http_request_firewall_custom: { id: RULESET_IDS.http_request_firewall_custom, version: "7", rules: [] },
+		http_ratelimit: { id: RULESET_IDS.http_ratelimit, version: "7", rules: [] },
+		http_request_firewall_managed: {
+			id: RULESET_IDS.http_request_firewall_managed,
+			version: "7",
+			rules: [
+				{
+					id: MANAGED_EXECUTE_RULE,
+					ref: "deploy-cloudflare-managed",
+					description: "Cloudflare Managed Ruleset",
+					action: "execute",
+					enabled: true,
+					expression: "true",
+					action_parameters: { id: CLOUDFLARE_MANAGED_RULESET },
+				},
+			],
+		},
+	};
+}
+
+function zone(zoneId) {
+	let z = zones.get(zoneId);
+	if (!z) {
+		z = { scenario: {}, rulesets: defaultRulesets(), calls: [], readFailures: 0, nextRule: 1 };
+		zones.set(zoneId, z);
+	}
+	return z;
+}
+
+const global = () => zone("global");
+const now = () => new Date().toISOString();
+
+function read(request, body, sourceVersion = null) {
+	if (body === "unavailable") return { request, sourceVersion, collectedAt: now(), available: false, reason: "not entitled (fake)", body: null };
+	return { request, sourceVersion, collectedAt: now(), available: true, body };
+}
+
+function maybeFail(z, what) {
+	const failure = z.scenario.fail?.[what];
+	if (failure) {
+		if (typeof failure === "string") throw new Error(failure);
+		if (failure.times > 0) {
+			failure.times -= 1;
+			throw new Error(failure.message);
+		}
+	}
+}
+
+async function digest(change) {
+	const bytes = new TextEncoder().encode(JSON.stringify([change.zoneId, change.rulesetId, change.ruleId ?? "new", change.body]));
+	const hash = await crypto.subtle.digest("SHA-256", bytes);
+	return [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function phaseOf(z, rulesetId) {
+	return PHASES.find((p) => z.rulesets[p]?.id === rulesetId);
+}
+
+function checkChange(z, change) {
+	const phase = phaseOf(z, change.rulesetId);
+	if (!phase) throw new Error(`[E_POLICY] ruleset ${change.rulesetId} is not an entry point`);
+	const ruleset = z.rulesets[phase];
+	if (String(ruleset.version) !== change.baseVersion) {
+		throw new Error(`[E_DRIFT] ruleset version is ${ruleset.version}, proposal was built on ${change.baseVersion}`);
+	}
+	if (change.ruleId && !ruleset.rules.some((r) => r.id === change.ruleId)) throw new Error(`[E_POLICY] rule ${change.ruleId} does not exist`);
+	return ruleset;
+}
+
+export default class FakeBroker extends WorkerEntrypoint {
+	async fetch() {
+		return new Response("Not found", { status: 404 });
+	}
+
+	// ── Test controls ────────────────────────────────────────────────────
+
+	async __configure(zoneId, scenario) {
+		const z = zone(zoneId);
+		z.scenario = scenario ?? {};
+		if (scenario?.rulesets) {
+			z.rulesets = { ...defaultRulesets(), ...scenario.rulesets };
+		}
+	}
+
+	async __calls(zoneId) {
+		return zone(zoneId).calls;
+	}
+
+	async __ruleset(zoneId, phase) {
+		return zone(zoneId).rulesets[phase] ?? null;
+	}
+
+	/** Changes a ruleset behind the harness's back, to simulate drift. */
+	async __bumpVersion(zoneId, phase) {
+		const ruleset = zone(zoneId).rulesets[phase];
+		ruleset.version = String(Number(ruleset.version) + 1);
+	}
+
+	// ── BrokerRpc ────────────────────────────────────────────────────────
+
+	async getPhaseEntrypoint(zoneId, phase) {
+		const z = zone(zoneId);
+		z.calls.push({ method: "getPhaseEntrypoint", phase });
+		maybeFail(z, "rules");
+		const ruleset = z.rulesets[phase];
+		const request = `GET /zones/${zoneId}/rulesets/phases/${phase}/entrypoint`;
+		if (ruleset === null) {
+			return { request, sourceVersion: null, collectedAt: now(), available: false, reason: "no entry point ruleset exists for this phase", body: null };
+		}
+		return read(request, structuredClone(ruleset), String(ruleset.version));
+	}
+
+	async securityEvents(query) {
+		const z = zone(query.zoneId);
+		z.calls.push({ method: "securityEvents", window: query.window });
+		maybeFail(z, "events");
+		return read("graphql:firewallEventsAdaptiveGroups", z.scenario.events ?? []);
+	}
+
+	async trafficBaseline(query) {
+		const z = zone(query.zoneId);
+		z.calls.push({ method: "trafficBaseline" });
+		maybeFail(z, "baseline");
+		return read("graphql:httpRequestsAdaptiveGroups", z.scenario.baseline ?? []);
+	}
+
+	async ruleMatches(query) {
+		const z = zone(query.zoneId);
+		z.calls.push({ method: "ruleMatches", ruleId: query.ruleId, window: query.window });
+		maybeFail(z, "matches");
+		return read("graphql:firewallEventsAdaptiveGroups(ruleId)", z.scenario.matches ?? []);
+	}
+
+	async ipIntel(ip) {
+		global().calls.push({ method: "ipIntel", ip });
+		return read(`GET /intel/ip?ip=${ip}`, [{ ip, belongs_to_ref: { value: 64496, description: "EXAMPLE-NET", country: "US", type: "hosting_provider" }, risk_types: [] }]);
+	}
+
+	async asnIntel(asn) {
+		global().calls.push({ method: "asnIntel", asn });
+		return read(`GET /intel/asn/${asn}`, { asn, description: "EXAMPLE-NET", country: "US", type: "hosting_provider" });
+	}
+
+	async threatEvents() {
+		global().calls.push({ method: "threatEvents" });
+		return read("GET /cloudforce-one/events", "unavailable");
+	}
+
+	async zeroWireBriefing(url) {
+		global().calls.push({ method: "zeroWireBriefing", url });
+		return read(url, global().scenario.briefing ?? "unavailable");
+	}
+
+	async dryRun(change) {
+		const z = zone(change.zoneId);
+		z.calls.push({ method: "dryRun", stage: change.stage, proposalId: change.proposalId, ruleId: change.ruleId ?? null, body: change.body });
+		const error = z.scenario.dryRunErrors?.[change.stage];
+		if (error) throw new Error(error);
+		checkChange(z, change);
+		return { dryRun: true };
+	}
+
+	async apply(change, approval) {
+		const z = zone(change.zoneId);
+		z.calls.push({ method: "apply", stage: change.stage, proposalId: change.proposalId, ruleId: change.ruleId ?? null, body: change.body });
+		const error = z.scenario.applyErrors?.[change.stage];
+		if (error) throw new Error(error);
+		// The real broker verifies the HMAC; the fake checks the binding to this exact request.
+		if (approval?.decision !== "approve" || approval.proposalId !== change.proposalId || approval.stage !== change.stage) {
+			throw new Error("[E_APPROVAL] approval is for another request");
+		}
+		if (approval.requestSha256 !== (await digest(change))) throw new Error("[E_APPROVAL] request differs from the approved request");
+		const ruleset = checkChange(z, change);
+		const body = JSON.parse(change.body);
+		let ruleId = change.ruleId;
+		if (ruleId) {
+			const index = ruleset.rules.findIndex((r) => r.id === ruleId);
+			ruleset.rules[index] = { ...body, id: ruleId, enabled: body.enabled !== false };
+		} else {
+			ruleId = (z.nextRule++).toString(16).padStart(32, "e");
+			const { position, ...rule } = body;
+			const index = position?.before ? Math.max(0, ruleset.rules.findIndex((r) => r.id === position.before)) : ruleset.rules.length;
+			ruleset.rules.splice(index, 0, { ...rule, id: ruleId, enabled: rule.enabled !== false });
+		}
+		ruleset.version = String(Number(ruleset.version) + 1);
+		return { dryRun: false, version: ruleset.version, ruleId };
+	}
+}
