@@ -93,6 +93,15 @@ function eventsBody(rows) {
 	return { total, top };
 }
 
+/**
+ * Like the real query: the true total over every row, and only the top 100 rows as
+ * groups. scenario.baselineTotal overrides the total (null: the aggregate is missing).
+ */
+function baselineBody(rows, total) {
+	const groups = [...rows].sort((a, b) => b.count - a.count).slice(0, 100);
+	return { total: total === undefined ? rows.reduce((sum, r) => sum + r.count, 0) : total, groups };
+}
+
 function maybeFail(z, what) {
 	const failure = z.scenario.fail?.[what];
 	if (failure) {
@@ -204,7 +213,7 @@ export default class FakeBroker extends WorkerEntrypoint {
 		const z = zone(query.zoneId);
 		z.calls.push({ method: "trafficBaseline" });
 		maybeFail(z, "baseline");
-		return read("graphql:httpRequestsAdaptiveGroups", z.scenario.baseline ?? []);
+		return read("graphql:httpRequestsAdaptiveGroups", baselineBody(z.scenario.baseline ?? [], z.scenario.baselineTotal));
 	}
 
 	async ruleMatches(query) {

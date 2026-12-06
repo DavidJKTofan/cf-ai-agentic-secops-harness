@@ -32,14 +32,21 @@ ${SECURITY_EVENT_DIMENSIONS.map(
   }
 }`;
 
+/** End users only: no cache purges, health checks or Workers subrequests. */
+const BASELINE_FILTER = 'filter: { datetime_geq: $start, datetime_leq: $end, requestSource: "eyeball" }';
+
+/**
+ * Same shape as SECURITY_EVENTS_QUERY: the total with no dimensions (one row, the true
+ * request count), then the top (path, status) groups. On a busy zone the top groups cover
+ * only part of the traffic, so their sum is not the total.
+ */
 export const TRAFFIC_BASELINE_QUERY = `query TrafficBaseline($zoneTag: string, $start: Time, $end: Time, $limit: uint64!) {
   viewer {
     zones(filter: { zoneTag: $zoneTag }) {
-      httpRequestsAdaptiveGroups(
-        limit: $limit
-        filter: { datetime_geq: $start, datetime_leq: $end, requestSource: "eyeball" }
-        orderBy: [count_DESC]
-      ) {
+      total: httpRequestsAdaptiveGroups(limit: 1, ${BASELINE_FILTER}) {
+        count
+      }
+      groups: httpRequestsAdaptiveGroups(limit: $limit, ${BASELINE_FILTER}, orderBy: [count_DESC]) {
         count
         dimensions {
           clientRequestPath

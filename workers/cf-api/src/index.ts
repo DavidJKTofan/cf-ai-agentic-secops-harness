@@ -17,6 +17,7 @@ import {
 	type SecurityEventsQuery,
 	type ThreatEventsBody,
 	type ThreatEventsQuery,
+	type TrafficBaselineBody,
 	type TrafficBaselineQuery,
 	type WriteResult,
 	type ZonePlanBody,
@@ -79,7 +80,7 @@ export default class CfApi extends WorkerEntrypoint<Env> implements BrokerRpc {
 		return this.audited("securityEvents", { zoneId: query?.zoneId }, () => read.securityEvents(this.readContext(), query));
 	}
 
-	trafficBaseline(query: TrafficBaselineQuery): Promise<ReadResult> {
+	trafficBaseline(query: TrafficBaselineQuery): Promise<ReadResult<TrafficBaselineBody>> {
 		return this.audited("trafficBaseline", { zoneId: query?.zoneId }, () => read.trafficBaseline(this.readContext(), query));
 	}
 
