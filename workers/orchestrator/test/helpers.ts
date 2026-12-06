@@ -42,7 +42,10 @@ export interface BrokerCall {
 
 export interface Scenario {
 	events?: GroupRow[];
+	/** Every (path, status) row of the baseline; the fake returns the top 100 as groups. */
 	baseline?: GroupRow[];
+	/** Overrides the baseline's ungrouped total. null: the aggregate is missing. Default: the sum of every row. */
+	baselineTotal?: number | null;
 	matches?: GroupRow[];
 	rulesets?: Partial<Record<RulesetPhase, unknown>>;
 	/** managedRules by ruleset ID, or "unavailable". Default: one generic rule in the Cloudflare Managed Ruleset. */

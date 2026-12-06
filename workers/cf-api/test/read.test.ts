@@ -107,6 +107,63 @@ describe("GraphQL reads", () => {
 		expect(result).toMatchObject({ available: true, body: { total: 0 } });
 	});
 
+	it("takes the baseline's total from the ungrouped aggregate, apart from the top groups", async () => {
+		api.graphqlResponse = {
+			data: {
+				viewer: {
+					zones: [
+						{
+							total: [{ count: 1_250_000 }],
+							groups: [
+								{ count: 60_000, dimensions: { clientRequestPath: "/", edgeResponseStatus: 200 } },
+								{ count: 30_972, dimensions: { clientRequestPath: "/login", edgeResponseStatus: 401 } },
+								{ count: "bad" },
+							],
+						},
+					],
+				},
+			},
+			errors: null,
+		};
+		const result = await broker.trafficBaseline({ zoneId: ZONES[0]!, window, limit: 100 });
+		expect(result).toMatchObject({ available: true, request: expect.stringMatching(/^POST \/graphql httpRequestsAdaptiveGroups /) });
+		const body = result.body!;
+		expect(body.total).toBe(1_250_000);
+		expect(body.groups).toEqual([
+			{ count: 60_000, dimensions: { clientRequestPath: "/", edgeResponseStatus: 200 } },
+			{ count: 30_972, dimensions: { clientRequestPath: "/login", edgeResponseStatus: 401 } },
+		]);
+		// The top groups are a part of the traffic: their sum is not the total.
+		expect(body.groups.reduce((n, g) => n + g.count, 0)).toBeLessThanOrEqual(body.total!);
+		const call = api.graphqlCalls[0]!;
+		const filter = 'filter: { datetime_geq: $start, datetime_leq: $end, requestSource: "eyeball" }';
+		expect(call.query).toContain(`total: httpRequestsAdaptiveGroups(limit: 1, ${filter}) {\n        count\n      }`);
+		expect(call.query).toContain(`groups: httpRequestsAdaptiveGroups(limit: $limit, ${filter}, orderBy: [count_DESC])`);
+		expect(call.variables).toEqual({
+			zoneTag: ZONES[0],
+			start: new Date(window.start).toISOString(),
+			end: new Date(window.end).toISOString(),
+			limit: 100,
+		});
+	});
+
+	it("reports a baseline with no requests as a total of zero", async () => {
+		api.graphqlResponse = { data: { viewer: { zones: [{ total: [], groups: [] }] } }, errors: null };
+		const result = await broker.trafficBaseline({ zoneId: ZONES[0]!, window });
+		expect(result).toMatchObject({ available: true, body: { total: 0, groups: [] } });
+	});
+
+	it("leaves the baseline total null when the aggregate is missing, never the sum of the groups", async () => {
+		const groups = [{ count: 10, dimensions: { clientRequestPath: "/", edgeResponseStatus: 200 } }];
+		for (const zone of [{ groups }, { total: [{ count: "bad" }], groups }, { total: null, groups }]) {
+			api.graphqlResponse = { data: { viewer: { zones: [zone] } }, errors: null };
+			const result = await broker.trafficBaseline({ zoneId: ZONES[0]!, window });
+			expect(result).toMatchObject({ available: true, body: { total: null, groups } });
+		}
+		api.graphqlResponse = { data: { viewer: { zones: [{ total: [{ count: 10 }] }] } }, errors: null };
+		expect(await broker.trafficBaseline({ zoneId: ZONES[0]!, window })).toMatchObject({ available: false, reason: "unexpected GraphQL response shape" });
+	});
+
 	it("records GraphQL errors as unavailable with the API's message", async () => {
 		api.graphqlResponse = { data: null, errors: [{ message: "zone does not have access to the field ja4" }] };
 		const result = await broker.securityEvents({ zoneId: ZONES[0]!, window });

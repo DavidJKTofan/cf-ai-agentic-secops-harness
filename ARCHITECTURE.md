@@ -143,7 +143,7 @@ One step per collector ([`collect/`](workers/orchestrator/src/collect/)). Each c
 | Evidence ID | Source | What | Triggers |
 |---|---|---|---|
 | `ev-security-events` | GraphQL `firewallEventsAdaptiveGroups` | The window's true total, and the top values per dimension (action, source, rule, IP, ASN, country, host, path, JA4), in one aliased query | All |
-| `ev-traffic-baseline` | GraphQL `httpRequestsAdaptiveGroups` | Normal traffic to compare against | All but expiry |
+| `ev-traffic-baseline` | GraphQL `httpRequestsAdaptiveGroups` | Normal traffic to compare against: seven days of eyeball requests, the true total from an ungrouped aggregate, and the top 100 path-and-status groups (status classes, top paths), in one aliased query | All but expiry |
 | `ev-rules-custom`, `ev-rules-ratelimit`, `ev-rules-managed` | Rulesets API | Each phase's entry point ruleset, its version and which rules the harness owns | All |
 | `ev-intel-ip-N`, `ev-intel-asn-N` | Intel API | Context for the top three IPs and ASNs in the security events, looked up in parallel | All but expiry |
 | `ev-threat-events` | Cloudforce One events | Events dated inside the window, from the account's default dataset. They are global, not tied to the zone | All but expiry |

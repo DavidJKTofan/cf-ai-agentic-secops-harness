@@ -2,7 +2,7 @@
 // sealed manifests, and the collectors' status rules.
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { sha256Hex, type CaseParams } from "@secops/shared";
+import { sha256Hex, type BrokerRpc, type CaseParams } from "@secops/shared";
 import { broker } from "../src/broker.ts";
 import { insertCase } from "../src/cases.ts";
 import type { CollectContext } from "../src/collect/common.ts";
@@ -11,6 +11,7 @@ import { runCollector } from "../src/collect/index.ts";
 import { intel } from "../src/collect/intel.ts";
 import { rules } from "../src/collect/rules.ts";
 import { securityEvents } from "../src/collect/security-events.ts";
+import { trafficBaseline } from "../src/collect/traffic-baseline.ts";
 import { briefingRules, cvesIn, matchBriefingRules, zeroWireRules, type BriefingRule } from "../src/collect/zero-wire-rules.ts";
 import { summarizeBriefing } from "../src/collect/zero-wire.ts";
 import { getItem, itemKey, listItems, manifestKey, putOnce, readRaw, sealPackage, storeItem, toFacts, type EvidenceDraft } from "../src/evidence-store.ts";
@@ -193,6 +194,70 @@ describe("collectors", () => {
 		const [item] = await securityEvents.collect(ctx(params));
 		expect(item!.summary).toMatchObject({ totalEvents: 300, byAction: [{ value: "block", share: 1 }] });
 		expect((item!.summary.topPaths as Array<{ share: number }>)[0]!.share).toBe(0.033);
+	});
+
+	it("reports the baseline's true total, not the sum of its top 100 groups", async () => {
+		const params = await newCase();
+		// 200 (path, status) groups of 100 requests: the broker returns only the top 100.
+		const baseline = Array.from({ length: 200 }, (_, i) => ({ count: 100, dimensions: { clientRequestPath: `/p${i}`, edgeResponseStatus: i % 2 ? 404 : 200 } }));
+		await fakeBroker().__configure(params.zoneId, { baseline });
+		const [item] = await trafficBaseline.collect(ctx(params));
+		expect(item!.status).toBe("match");
+		expect(item!.summary).toMatchObject({
+			totalRequests: 20_000,
+			requestsInTopGroups: 10_000,
+			topGroups: 100,
+			topGroupsShare: 0.5,
+			byStatusClass: { "2xx": 5_000, "4xx": 5_000 },
+			statusClassShares: { "2xx": 0.25, "4xx": 0.25 },
+		});
+		expect(item!.summary).not.toHaveProperty("totalRequestsReason");
+		expect(item!.summary.requestsInTopGroups as number).toBeLessThanOrEqual(item!.summary.totalRequests as number);
+		expect((item!.summary.topPaths as unknown[]).length).toBe(10);
+	});
+
+	it("never reports a baseline total below the sum of its top groups", async () => {
+		const params = await newCase();
+		const baseline = [
+			{ count: 700, dimensions: { clientRequestPath: "/", edgeResponseStatus: 200 } },
+			{ count: 300, dimensions: { clientRequestPath: "/x", edgeResponseStatus: 503 } },
+		];
+		// Sampled estimates: the aggregate can come out a little below the groups' sum.
+		await fakeBroker().__configure(params.zoneId, { baseline, baselineTotal: 990 });
+		const [item] = await trafficBaseline.collect(ctx(params));
+		expect(item!.summary).toMatchObject({ totalRequests: 1_000, requestsInTopGroups: 1_000, topGroupsShare: 1, statusClassShares: { "2xx": 0.7, "5xx": 0.3 } });
+	});
+
+	it("gives an explicit null total when the aggregate is missing, never the sum of the top groups", async () => {
+		const params = await newCase();
+		const baseline = [{ count: 500, dimensions: { clientRequestPath: "/", edgeResponseStatus: 200 } }];
+		const expected = {
+			totalRequests: null,
+			totalRequestsReason: expect.stringMatching(/no ungrouped request count/),
+			requestsInTopGroups: 500,
+			topGroupsShare: null,
+			byStatusClass: { "2xx": 500 },
+			statusClassShares: null,
+		};
+		await fakeBroker().__configure(params.zoneId, { baseline, baselineTotal: null });
+		const [item] = await trafficBaseline.collect(ctx(params));
+		expect(item).toMatchObject({ status: "match", summary: expected });
+		// An older broker answered with the bare rows: still no total.
+		const legacy = {
+			trafficBaseline: async () => ({ request: "graphql:httpRequestsAdaptiveGroups", sourceVersion: null, collectedAt: new Date().toISOString(), available: true, body: baseline }),
+		} as unknown as BrokerRpc;
+		const [old] = await trafficBaseline.collect({ ...ctx(params), broker: legacy });
+		expect(old).toMatchObject({ status: "match", summary: expected });
+	});
+
+	it("records a baseline with no requests as no_match, and an unavailable one as not_checked", async () => {
+		const params = await newCase();
+		await fakeBroker().__configure(params.zoneId, { baseline: [] });
+		const [empty] = await trafficBaseline.collect(ctx(params));
+		expect(empty).toMatchObject({ status: "no_match", summary: { totalRequests: 0, requestsInTopGroups: 0, topGroupsShare: 0, statusClassShares: {} } });
+		await fakeBroker().__configure(params.zoneId, { fail: { baseline: "[E_POLICY] zone is not in MANAGED_ZONES" } });
+		const [failed] = await runCollector(trafficBaseline, ctx(params), { current: 1, max: 4 });
+		expect(failed).toMatchObject({ id: "ev-traffic-baseline", status: "not_checked" });
 	});
 
 	it("records every phase as not_checked when the rules collector fails, not only one", async () => {

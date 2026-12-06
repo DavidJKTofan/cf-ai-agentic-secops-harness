@@ -63,6 +63,17 @@ export interface TrafficBaselineQuery {
 	limit?: number;
 }
 
+/**
+ * trafficBaseline: end-user (eyeball) HTTP requests in the window. `total` is the true
+ * count, from an aggregate with no dimensions, or null when the response carried no usable
+ * aggregate. `groups` are only the top (path, status) groups by count, so their sum is a
+ * part of `total`, never a substitute for it.
+ */
+export interface TrafficBaselineBody {
+	total: number | null;
+	groups: Array<{ count: number; dimensions: Record<string, string | number | null> }>;
+}
+
 export interface RuleMatchesQuery {
 	zoneId: string;
 	ruleId: string;
@@ -129,7 +140,7 @@ export interface BrokerRpc {
 	getPhaseEntrypoint(zoneId: string, phase: RulesetPhase): Promise<ReadResult>;
 	managedRules(zoneId: string, rulesetId: string): Promise<ReadResult<ManagedRulesBody>>;
 	securityEvents(query: SecurityEventsQuery): Promise<ReadResult<SecurityEventsBody>>;
-	trafficBaseline(query: TrafficBaselineQuery): Promise<ReadResult>;
+	trafficBaseline(query: TrafficBaselineQuery): Promise<ReadResult<TrafficBaselineBody>>;
 	ruleMatches(query: RuleMatchesQuery): Promise<ReadResult>;
 	ipIntel(ip: string): Promise<ReadResult>;
 	asnIntel(asn: number): Promise<ReadResult>;

@@ -25,6 +25,7 @@ import {
 	type SecurityEventsQuery,
 	type ThreatEventsBody,
 	type ThreatEventsQuery,
+	type TrafficBaselineBody,
 	type TrafficBaselineQuery,
 	type ZeroWireFeedItem,
 	type ZonePlanBody,
@@ -214,11 +215,12 @@ async function graphql(ctx: ReadContext, field: string, query: string, variables
 	return ok(request, rows, null, now);
 }
 
-type EventRow = SecurityEventsBody["top"][SecurityEventDimension][number];
+/** One row of a grouped GraphQL query: a count and its dimensions. */
+type GroupRow = SecurityEventsBody["top"][SecurityEventDimension][number];
 
-function eventRows(value: unknown): EventRow[] {
+function groupRows(value: unknown): GroupRow[] {
 	if (!Array.isArray(value)) return [];
-	return value.filter((r): r is EventRow => typeof r?.count === "number" && typeof r?.dimensions === "object" && r.dimensions !== null);
+	return value.filter((r): r is GroupRow => typeof r?.count === "number" && typeof r?.dimensions === "object" && r.dimensions !== null);
 }
 
 export async function securityEvents(ctx: ReadContext, q: SecurityEventsQuery): Promise<ReadResult<SecurityEventsBody>> {
@@ -233,19 +235,33 @@ export async function securityEvents(ctx: ReadContext, q: SecurityEventsQuery): 
 	if (!Array.isArray(totalRows)) return unavailable(request, "unexpected GraphQL response shape", now);
 	// No events at all comes back as no rows.
 	const total = typeof totalRows[0]?.count === "number" ? totalRows[0].count : 0;
-	const top = Object.fromEntries(SECURITY_EVENT_DIMENSIONS.map((d) => [d, eventRows(result.zone[d])])) as SecurityEventsBody["top"];
+	const top = Object.fromEntries(SECURITY_EVENT_DIMENSIONS.map((d) => [d, groupRows(result.zone[d])])) as SecurityEventsBody["top"];
 	return ok(request, { total, top }, null, now);
 }
 
-export async function trafficBaseline(ctx: ReadContext, q: TrafficBaselineQuery): Promise<ReadResult<unknown[]>> {
+/**
+ * The true eyeball request count from the ungrouped aggregate, or null when the response
+ * has no usable aggregate. No rows means no requests.
+ */
+function aggregateCount(value: unknown): number | null {
+	if (!Array.isArray(value)) return null;
+	if (value.length === 0) return 0;
+	const count = (value[0] as { count?: unknown } | null)?.count;
+	return typeof count === "number" && Number.isFinite(count) && count >= 0 ? count : null;
+}
+
+export async function trafficBaseline(ctx: ReadContext, q: TrafficBaselineQuery): Promise<ReadResult<TrafficBaselineBody>> {
 	assertManagedZone(ctx.settings, q.zoneId);
 	const { start, end } = checkWindow(q.window, ctx.now());
-	return graphql(ctx, "httpRequestsAdaptiveGroups", TRAFFIC_BASELINE_QUERY, {
-		zoneTag: q.zoneId,
-		start,
-		end,
-		limit: clampLimit(q.limit, 50),
-	});
+	const variables = { zoneTag: q.zoneId, start, end, limit: clampLimit(q.limit, 50) };
+	const request = `POST /graphql httpRequestsAdaptiveGroups ${JSON.stringify(variables)}`;
+	const result = await graphqlZone(ctx, TRAFFIC_BASELINE_QUERY, variables);
+	const now = ctx.now();
+	if ("reason" in result) return unavailable(request, result.reason, now);
+	const groups = result.zone.groups;
+	if (!Array.isArray(groups)) return unavailable(request, "unexpected GraphQL response shape", now);
+	// A missing aggregate stays null: the sum of the top groups is not the total.
+	return ok(request, { total: aggregateCount(result.zone.total), groups: groupRows(groups) }, null, now);
 }
 
 export async function ruleMatches(ctx: ReadContext, q: RuleMatchesQuery): Promise<ReadResult<unknown[]>> {
