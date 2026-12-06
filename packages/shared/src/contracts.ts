@@ -27,6 +27,29 @@ export interface ReadResult<T = unknown> {
 	body: T | null;
 }
 
+/** The dimensions securityEvents reports a top list for, in this order. */
+export const SECURITY_EVENT_DIMENSIONS = [
+	"action",
+	"source",
+	"ruleId",
+	"clientIP",
+	"clientAsn",
+	"clientCountryName",
+	"clientRequestHTTPHost",
+	"clientRequestPath",
+	"ja4",
+] as const;
+export type SecurityEventDimension = (typeof SECURITY_EVENT_DIMENSIONS)[number];
+
+/**
+ * securityEvents: the true number of events in the window, and the top values of each
+ * dimension on its own. Shares are taken against `total`, not against the top rows.
+ */
+export interface SecurityEventsBody {
+	total: number;
+	top: Record<SecurityEventDimension, Array<{ count: number; dimensions: Record<string, string | number | null> }>>;
+}
+
 export interface SecurityEventsQuery {
 	zoneId: string;
 	window: CaseWindow;
@@ -45,26 +68,56 @@ export interface RuleMatchesQuery {
 	window: CaseWindow;
 }
 
+/**
+ * One item of Radar's Zero Wire JSON Feed, exactly as fetched (schema:
+ * https://radar.cloudflare.com/zero-wire/feed/schema.json). Untrusted: the collector
+ * checks every field it uses.
+ */
+export interface ZeroWireFeedItem {
+	[field: string]: unknown;
+}
+
 export interface ThreatEventsQuery {
 	window: CaseWindow;
 	limit?: number;
 }
 
+/**
+ * threatEvents: events dated inside the window, newest first, from the account's default
+ * Cloudforce One dataset. They are global, not tied to a zone. `pageFull` means the page
+ * limit was reached, so the window may hold more events than `events`.
+ */
+export interface ThreatEventsBody {
+	events: unknown[];
+	pageFull: boolean;
+}
+
+/**
+ * zonePlan: the zone's plan, from GET /zones/{zone_id} (`plan.legacy_id`, for example
+ * "free", "pro", "business" or "enterprise"). Templates that start in Log need Enterprise.
+ */
+export interface ZonePlanBody {
+	plan: string;
+	enterprise: boolean;
+}
+
 /** secops-cf-api: the only path to the Cloudflare API. */
 export interface BrokerRpc {
+	zonePlan(zoneId: string): Promise<ReadResult<ZonePlanBody>>;
 	getPhaseEntrypoint(zoneId: string, phase: RulesetPhase): Promise<ReadResult>;
-	securityEvents(query: SecurityEventsQuery): Promise<ReadResult>;
+	securityEvents(query: SecurityEventsQuery): Promise<ReadResult<SecurityEventsBody>>;
 	trafficBaseline(query: TrafficBaselineQuery): Promise<ReadResult>;
 	ruleMatches(query: RuleMatchesQuery): Promise<ReadResult>;
 	ipIntel(ip: string): Promise<ReadResult>;
 	asnIntel(asn: number): Promise<ReadResult>;
-	threatEvents(query: ThreatEventsQuery): Promise<ReadResult>;
-	zeroWireBriefing(url: string): Promise<ReadResult<string>>;
+	threatEvents(query: ThreatEventsQuery): Promise<ReadResult<ThreatEventsBody>>;
+	zeroWireBriefing(url: string): Promise<ReadResult<ZeroWireFeedItem>>;
 	dryRun(change: RuleChange): Promise<WriteResult>;
 	apply(change: RuleChange, approval: Approval): Promise<WriteResult>;
 }
 
 export const BROKER_METHODS = [
+	"zonePlan",
 	"getPhaseEntrypoint",
 	"securityEvents",
 	"trafficBaseline",
@@ -82,14 +135,28 @@ export interface DecideResult {
 	reason?: string;
 }
 
+export interface OpenCaseResult {
+	caseId: string;
+	created: boolean;
+	capped?: boolean;
+}
+
 /** secops-orchestrator: cases and the Workflow behind them. */
 export interface CasesRpc {
-	openCase(input: OpenCaseInput): Promise<{ caseId: string; created: boolean }>;
+	/**
+	 * Opens a case, or returns the open case for the same zone, trigger and ref. `capped`:
+	 * the zone already has the most open cases this trigger allows, so none was opened and
+	 * `caseId` is the newest of them.
+	 */
+	openCase(input: OpenCaseInput): Promise<OpenCaseResult>;
 	getCase(caseId: string): Promise<CaseView | null>;
-	listCases(options?: { limit?: number }): Promise<CaseSummary[]>;
+	/** Newest first. `before`: a case ID; only cases older than it are listed (the next page). */
+	listCases(options?: { limit?: number; before?: string }): Promise<CaseSummary[]>;
 	getEvidence(caseId: string, packageVersion: number, evidenceId: string): Promise<EvidenceView | null>;
 	decide(caseId: string, approval: Approval, note?: string): Promise<DecideResult>;
 	openExpiryCases(): Promise<{ opened: string[] }>;
+	/** Closes open cases whose Workflow instance ended or no longer exists. */
+	reconcileOpenCases(): Promise<{ closed: string[] }>;
 }
 
 export const CASES_METHODS = [
@@ -99,4 +166,5 @@ export const CASES_METHODS = [
 	"getEvidence",
 	"decide",
 	"openExpiryCases",
+	"reconcileOpenCases",
 ] as const satisfies ReadonlyArray<keyof CasesRpc>;

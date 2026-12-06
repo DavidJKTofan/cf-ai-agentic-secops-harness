@@ -37,23 +37,3 @@ export function redact<T>(value: T, depth = 0): T {
 	}
 	return value;
 }
-
-/**
- * Plain text from an HTML page, for summaries: scripts, styles and tags removed,
- * entities for the common characters decoded, whitespace collapsed.
- */
-export function htmlToText(html: string, maxChars: number): string {
-	const text = html
-		.replace(/<(script|style|noscript|template)[\s\S]*?<\/\1>/gi, " ")
-		.replace(/<!--[\s\S]*?-->/g, " ")
-		.replace(/<[^>]+>/g, " ")
-		.replace(/&nbsp;/g, " ")
-		.replace(/&lt;/g, "<")
-		.replace(/&gt;/g, ">")
-		.replace(/&quot;/g, '"')
-		.replace(/&#39;/g, "'")
-		.replace(/&amp;/g, "&")
-		.replace(/\s+/g, " ")
-		.trim();
-	return redactString(text).slice(0, maxChars);
-}

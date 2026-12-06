@@ -3,6 +3,7 @@
 // into a new package version; a sealed package is never modified.
 import {
 	sha256Hex,
+	utf8Length,
 	type EvidenceFact,
 	type EvidenceItem,
 	type EvidenceManifest,
@@ -41,27 +42,30 @@ const MAX_SUMMARY_BYTES = 16 * 1024;
 export const itemKey = (caseId: string, version: number, id: string) => `cases/${caseId}/v${version}/items/${id}.json`;
 export const manifestKey = (caseId: string, version: number) => `cases/${caseId}/v${version}/manifest.json`;
 
-/** Writes an object once. If it already exists (a retried step), the stored copy and its hash win. */
+/**
+ * Writes an object once. `If-None-Match: *` makes the write commit only if the key is
+ * absent, atomically, so two runs of a retried step cannot both write; `sha256` makes R2
+ * check the bytes it stored. If the object already exists, the stored copy and its hash win.
+ */
 export async function putOnce(bucket: R2Bucket, key: string, text: string): Promise<string> {
-	const existing = await bucket.head(key);
-	if (existing) {
-		const stored = existing.customMetadata?.sha256;
-		if (stored) return stored;
-		const body = await bucket.get(key);
-		return sha256Hex((await body?.text()) ?? "");
-	}
 	const sha256 = await sha256Hex(text);
-	await bucket.put(key, text, {
+	const created = await bucket.put(key, text, {
+		onlyIf: new Headers({ "If-None-Match": "*" }),
+		sha256,
 		httpMetadata: { contentType: "application/json" },
 		customMetadata: { sha256 },
 	});
-	return sha256;
+	if (created) return sha256;
+	const existing = await bucket.head(key);
+	const stored = existing?.customMetadata?.sha256;
+	if (stored) return stored;
+	const body = await bucket.get(key);
+	return sha256Hex((await body?.text()) ?? "");
 }
 
 function compactSummary(summary: Record<string, unknown>): Record<string, unknown> {
 	const redacted = redact(summary);
-	const text = JSON.stringify(redacted);
-	if (text.length <= MAX_SUMMARY_BYTES) return redacted;
+	if (utf8Length(JSON.stringify(redacted)) <= MAX_SUMMARY_BYTES) return redacted;
 	return { truncated: true, note: "summary exceeded 16 KiB and was dropped; see the raw item" };
 }
 
@@ -179,9 +183,14 @@ export async function sealPackage(deps: StoreDeps, caseId: string, version: numb
 	return manifest;
 }
 
-/** Reads the stored (redacted) raw item for display, truncated. */
-export async function readRaw(bucket: R2Bucket, key: string, maxChars: number): Promise<{ raw: string; truncated: boolean }> {
-	const object = await bucket.get(key);
-	const text = (await object?.text()) ?? "";
-	return { raw: text.slice(0, maxChars), truncated: text.length > maxChars };
+/**
+ * Reads the stored (redacted) raw item for display: only the first `maxBytes` bytes are
+ * fetched from R2, so a large item is never read whole.
+ */
+export async function readRaw(bucket: R2Bucket, key: string, maxBytes: number): Promise<{ raw: string; truncated: boolean }> {
+	const object = await bucket.get(key, { range: { offset: 0, length: maxBytes } });
+	if (!object) return { raw: "", truncated: false };
+	// A cut inside a multibyte character decodes to U+FFFD; drop it.
+	const raw = new TextDecoder().decode(await object.arrayBuffer()).replace(/\uFFFD$/, "");
+	return { raw, truncated: object.size > maxBytes };
 }

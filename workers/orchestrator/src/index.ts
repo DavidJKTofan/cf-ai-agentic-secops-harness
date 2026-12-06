@@ -14,7 +14,9 @@ import {
 	type CasesRpc,
 	type DecideResult,
 	type EvidenceView,
+	type CaseTrigger,
 	type OpenCaseInput,
+	type OpenCaseResult,
 } from "@secops/shared";
 import { parseOpenCase } from "./case-input.ts";
 import {
@@ -30,15 +32,28 @@ import {
 	listApprovals,
 	listCases,
 	listProposals,
+	newestOpenCase,
 	pendingOf,
 	setWorkflowInstance,
+	staleOpenCases,
 } from "./cases.ts";
 import { getItem, readRaw } from "./evidence-store.ts";
 
 export { SecOpsCase } from "./workflow.ts";
 
-const MAX_RAW_CHARS = 64 * 1024;
+/**
+ * Automated triggers can fire many times for one zone during an attack. Each opens its own
+ * case, up to this many open at once per zone; past that, alerts are counted in the logs
+ * and the open cases carry the investigation.
+ */
+export const OPEN_CASE_CAP: Partial<Record<CaseTrigger, number>> = { alert: 3, threat_events: 3 };
+const MAX_RAW_BYTES = 64 * 1024;
 const EXPIRY_LOOKBACK_MS = 60 * 60 * 1000;
+/** A case is checked against its Workflow once it has not changed for this long. */
+const RECONCILE_AFTER_MS = 60 * 60 * 1000;
+const RECONCILE_BATCH = 50;
+/** Workflow statuses that mean the instance will never close its case. */
+const ENDED = new Set<string>(["errored", "terminated", "complete"]);
 
 export default class Cases extends WorkerEntrypoint<Env> implements CasesRpc {
 	/** No HTTP surface: the orchestrator is reachable only over RPC. */
@@ -46,14 +61,20 @@ export default class Cases extends WorkerEntrypoint<Env> implements CasesRpc {
 		return new Response("Not found", { status: 404 });
 	}
 
-	async openCase(input: OpenCaseInput): Promise<{ caseId: string; created: boolean }> {
+	async openCase(input: OpenCaseInput): Promise<OpenCaseResult> {
 		const parsed = parseOpenCase(input);
 		if (!parsed.ok) throw new Error(`invalid case: ${parsed.error}`);
 		const now = Date.now();
 		const params: CaseParams = { ...parsed.value, caseId: crypto.randomUUID() };
-		if (!(await insertCase(this.env.DB, params, now))) {
+		const cap = OPEN_CASE_CAP[params.trigger];
+		if (!(await insertCase(this.env.DB, params, now, cap))) {
 			const existing = await findOpenCase(this.env.DB, params.zoneId, params.trigger, params.ref);
 			if (existing) return { caseId: existing.id, created: false };
+			const newest = cap === undefined ? null : await newestOpenCase(this.env.DB, params.zoneId, params.trigger);
+			if (newest) {
+				log.warn("case not opened: the zone has the most open cases this trigger allows", { zoneId: params.zoneId, trigger: params.trigger, ref: params.ref, cap });
+				return { caseId: newest.id, created: false, capped: true };
+			}
 			throw new Error("case could not be opened; retry");
 		}
 		try {
@@ -79,16 +100,17 @@ export default class Cases extends WorkerEntrypoint<Env> implements CasesRpc {
 		return isUuid(caseId) ? caseView(this.env.DB, caseId) : null;
 	}
 
-	async listCases(options: { limit?: number } = {}): Promise<CaseSummary[]> {
+	async listCases(options: { limit?: number; before?: string } = {}): Promise<CaseSummary[]> {
 		const limit = Math.min(Math.max(Math.trunc(options.limit ?? 50) || 50, 1), 200);
-		return listCases(this.env.DB, limit);
+		if (options.before !== undefined && !isUuid(options.before)) return [];
+		return listCases(this.env.DB, limit, options.before);
 	}
 
 	async getEvidence(caseId: string, packageVersion: number, evidenceId: string): Promise<EvidenceView | null> {
 		if (!isUuid(caseId) || !Number.isInteger(packageVersion) || typeof evidenceId !== "string") return null;
 		const item = await getItem(this.env.DB, caseId, packageVersion, evidenceId);
 		if (!item) return null;
-		const { raw, truncated } = await readRaw(this.env.EVIDENCE, item.r2Key, MAX_RAW_CHARS);
+		const { raw, truncated } = await readRaw(this.env.EVIDENCE, item.r2Key, MAX_RAW_BYTES);
 		const { caseId: _caseId, ...rest } = item;
 		return { item: rest, raw, truncated };
 	}
@@ -143,6 +165,37 @@ export default class Cases extends WorkerEntrypoint<Env> implements CasesRpc {
 			now,
 		});
 		return { accepted: true };
+	}
+
+	/**
+	 * Closes open cases whose Workflow instance has ended (errored, terminated, complete)
+	 * or no longer exists. A Workflow closes its own case, even on error, but an instance
+	 * terminated by hand cannot; without this, its case would block the one-open-case
+	 * index for its zone, trigger and ref. Cases still running or waiting are left alone.
+	 */
+	async reconcileOpenCases(): Promise<{ closed: string[] }> {
+		const now = Date.now();
+		const closed: string[] = [];
+		for (const row of await staleOpenCases(this.env.DB, now - RECONCILE_AFTER_MS, RECONCILE_BATCH)) {
+			let state: string;
+			try {
+				state = (await (await this.env.SECOPS_CASE.get(row.workflow_instance_id ?? row.id)).status()).status;
+			} catch (err) {
+				// get() throws for an unknown instance; any other failure leaves the case for the next run.
+				if (!/not.?found/i.test(errorMessage(err))) {
+					log.warn("case not reconciled", { caseId: row.id, error: errorMessage(err) });
+					continue;
+				}
+				state = "missing";
+			}
+			if (!ENDED.has(state) && state !== "missing") continue;
+			const reason = `the case's Workflow ${state === "missing" ? "no longer exists" : `is ${state}`}; closed by the daily check (last status: ${row.status})`;
+			await closeCase(this.env.DB, row.id, "error", reason, now);
+			await audit(this.env.DB, { id: `${row.id}:reconcile`, caseId: row.id, actor: "harness", action: "case closed", detail: { outcome: "error", reason }, now });
+			log.warn("stale case closed", { caseId: row.id, workflow: state });
+			closed.push(row.id);
+		}
+		return { closed };
 	}
 
 	/** Opens a rollback case for every applied harness rule past its expiry. */

@@ -1,6 +1,7 @@
 // IP and ASN context for the top clients in the security events. Reads the stored
 // security-events item, so the clients it enriches are exactly the ones in the package.
-import { isIp } from "@secops/shared";
+// The lookups run in parallel; one that fails is one not_checked item.
+import { errorMessage, isIp, isRetryableBrokerError, type ReadResult } from "@secops/shared";
 import type { EvidenceDraft } from "../evidence-store.ts";
 import { getItem } from "../evidence-store.ts";
 import { fromRead, notChecked, truncate, type Collector, type Top } from "./common.ts";
@@ -37,7 +38,7 @@ function asnSummary(asn: number, body: unknown): Record<string, unknown> {
 
 export const intel: Collector = {
 	name: "intel",
-	fallbackId: "ev-intel",
+	fallbackIds: ["ev-intel"],
 	source: "intel",
 	appliesTo: (params) => params.trigger !== "expiry",
 	async collect(ctx) {
@@ -52,15 +53,20 @@ export const intel: Collector = {
 			.filter((n) => Number.isInteger(n) && n > 0)
 			.slice(0, MAX_LOOKUPS);
 
-		const drafts: EvidenceDraft[] = [];
-		for (const [i, ip] of ips.entries()) {
-			const id = `ev-intel-ip-${i + 1}`;
-			drafts.push(fromRead(id, "intel", await ctx.broker.ipIntel(ip), (body) => ({ status: "match", summary: ipSummary(ip, body) })));
-		}
-		for (const [i, asn] of asns.entries()) {
-			const id = `ev-intel-asn-${i + 1}`;
-			drafts.push(fromRead(id, "intel", await ctx.broker.asnIntel(asn), (body) => ({ status: "match", summary: asnSummary(asn, body) })));
-		}
-		return drafts.length > 0 ? drafts : [notChecked("ev-intel", "intel", "-", "no client IPs or ASNs in the security events", now)];
+		const lookups: Array<{ id: string; request: string; read: () => Promise<ReadResult>; summarize: (body: unknown) => Record<string, unknown> }> = [
+			...ips.map((ip, i) => ({ id: `ev-intel-ip-${i + 1}`, request: `ipIntel ${ip}`, read: () => ctx.broker.ipIntel(ip), summarize: (b: unknown) => ipSummary(ip, b) })),
+			...asns.map((asn, i) => ({ id: `ev-intel-asn-${i + 1}`, request: `asnIntel ${asn}`, read: () => ctx.broker.asnIntel(asn), summarize: (b: unknown) => asnSummary(asn, b) })),
+		];
+		if (lookups.length === 0) return [notChecked("ev-intel", "intel", "-", "no client IPs or ASNs in the security events", now)];
+
+		const settled = await Promise.allSettled(lookups.map((l) => l.read()));
+		// A rate limit or network failure retries the step while it has attempts left.
+		const retry = settled.find((s): s is PromiseRejectedResult => s.status === "rejected" && isRetryableBrokerError(s.reason));
+		if (retry && !ctx.finalAttempt) throw retry.reason;
+		return settled.map((s, i): EvidenceDraft => {
+			const l = lookups[i]!;
+			if (s.status === "rejected") return notChecked(l.id, "intel", l.request, `lookup failed: ${errorMessage(s.reason)}`, now);
+			return fromRead(l.id, "intel", s.value, (body) => ({ status: "match", summary: l.summarize(body) }));
+		});
 	},
 };

@@ -45,7 +45,12 @@ export async function handleWebhook(request: Request, env: Env): Promise<Respons
 	}
 	try {
 		const result = await cases(env).openCase(parsed.input);
-		log.info("case opened from webhook", { worker: "gateway", caseId: result.caseId, created: result.created, zoneId: parsed.input.zoneId });
+		if (result.capped) {
+			// Still 202: Notifications must not retry an alert the open cases already cover.
+			log.warn("alert not opened: the zone already has the maximum of open cases for it", { worker: "gateway", newestCaseId: result.caseId, zoneId: parsed.input.zoneId, ref: parsed.input.ref });
+		} else {
+			log.info("case opened from webhook", { worker: "gateway", caseId: result.caseId, created: result.created, zoneId: parsed.input.zoneId });
+		}
 		return json(result, 202);
 	} catch (err) {
 		log.error("could not open a case from the webhook", { worker: "gateway", error: errorMessage(err) });

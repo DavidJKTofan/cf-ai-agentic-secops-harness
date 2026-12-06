@@ -14,12 +14,14 @@ This repository is the reference implementation of the article [Defending Agains
 
 ## How it works
 
+[ARCHITECTURE.md](ARCHITECTURE.md) explains the design in depth: why the model never sees a secret, each stage as the code runs it, the rule templates, where the data lives, and a code tour.
+
 ```mermaid
 flowchart LR
     subgraph Sources
         N[Notifications<br/>webhook]
         Z[Analyst:<br/>Zero Wire form]
-        C[Cron:<br/>weekly review]
+        C[Cron:<br/>weekly review,<br/>daily upkeep]
     end
     A[Approver<br/>via Access]
 
@@ -49,14 +51,14 @@ flowchart LR
 
 Every case is one [Workflow](https://developers.cloudflare.com/workflows/) instance:
 
-1. **Collect.** One step per source (security events, traffic baseline, rulesets, IP and ASN intel, Threat Events, the Zero Wire briefing). Each item is redacted, stored once in R2 with its SHA-256, and indexed in D1 with a status: `match`, `no_match`, `absence_supported` or `not_checked`. `not_checked` never counts as "nothing found".
+1. **Collect.** One step per source (security events, traffic baseline, rulesets, IP and ASN intel, Threat Events, the Zero Wire briefing from Radar's JSON Feed). Each item is redacted, stored once in R2 with its SHA-256, and indexed in D1 with a status: `match`, `no_match`, `absence_supported` or `not_checked`. `not_checked` never counts as "nothing found".
 2. **Analyze.** Four specialists (traffic, configuration, intelligence, exposure) run in parallel, each a single JSON Mode model call with no tools. They see only evidence facts, delimited as untrusted data.
 3. **Validate.** Code, not a model, drops every claim that cites nothing, cites an unknown item, relies on `not_checked` evidence, or claims absence without `absence_supported` evidence. Template parameters must appear in the cited evidence. Synthesis is deterministic.
-4. **Propose.** The model may only pick a template (T1–T4) and parameters; code renders the rule, always in Log first, with a description prefix the broker enforces.
+4. **Propose.** The model may only pick a template (T1–T4) and parameters; code renders the rule, always in Log first, with a description prefix the broker enforces. Templates that start in Log are skipped on zones that are not on an Enterprise plan (see [Requirements](#requirements)).
 5. **Dry run.** The broker sends the exact body with `?dry_run=true`. A failure ends the case without asking anyone.
 6. **Approve.** A person reviews the evidence, the exact request and a diff in the gateway UI. The gateway signs the decision with `APPROVAL_KEY`; the broker verifies it again before writing.
 7. **Observe, then promote or roll back.** After the observation window, both next steps are rendered and dry-run. A second signed decision promotes the rule to Block or rolls it back. Timeouts never escalate.
-8. **Expire.** The weekly Cron opens a rollback case for every harness rule past its expiry; disabling it needs a signed approval too.
+8. **Expire.** A daily Cron opens a rollback case for every harness rule past its expiry; disabling it needs a signed approval too. The same run closes open cases whose Workflow ended without closing them.
 
 ## The privilege split
 
@@ -79,6 +81,7 @@ A fresh deploy changes nothing:
 ## Repository layout
 
 ```text
+ARCHITECTURE.md         how and why the harness works, with a code tour
 packages/shared/        @secops/shared: types, RPC contracts, the signed approval format, input formats, logger
 workers/cf-api/         secops-cf-api: the broker (read.ts, graphql.ts, policy.ts, write.ts, zone-lock.ts)
 workers/orchestrator/   secops-orchestrator: workflow.ts, collect/, analyze/ (model.ts is the only model call),
@@ -94,7 +97,8 @@ Each Worker has its own `cloudflare.config.ts`, tests and `package.json`, and is
 
 - Node.js 22.23+, 24.22+ or 26.12+, and npm.
 - A Cloudflare account, and zones to protect. Check the [Workflows](https://developers.cloudflare.com/workflows/reference/limits/), [Durable Objects](https://developers.cloudflare.com/durable-objects/platform/limits/) and Workers AI limits for your plan.
-- Some inputs and templates use fields that need specific plans. For example, JA4 fingerprints need [Bot Management](https://developers.cloudflare.com/bots/), and Threat Events needs Cloudforce One. A source you are not entitled to is recorded as `not_checked`, and a rule your zone cannot run fails its dry run.
+- **An Enterprise zone to apply changes.** Every change starts in Log, and the [Log action is only available on Enterprise plans](https://developers.cloudflare.com/ruleset-engine/rules-language/actions/). T1, T2 and T3 start in Log, so the harness reads each zone's plan before it proposes and skips them on other plans; the case then closes as `no_action` with the reason, and you act on the findings by hand. T4 (a logged skip of one managed rule) works on any plan with managed rules. On any plan, the harness still collects evidence and reports.
+- Some inputs and templates use fields that need specific products. JA4 fingerprints (T1) and the bot score (T2) need [Bot Management](https://developers.cloudflare.com/bots/), and Threat Events needs Cloudforce One. A source you are not entitled to is recorded as `not_checked`, and a rule your zone cannot run fails its dry run.
 
 ## Run it locally
 
@@ -177,7 +181,7 @@ Build variables (set when building; unset or empty means the default):
 | `SECOPS_OBSERVATION_WINDOW` | orchestrator | `1 hour` | How long a rule runs in Log before the next decision |
 | `SECOPS_APPROVAL_TIMEOUT` | orchestrator | `24 hours` | No decision in time means no |
 | `SECOPS_PROMOTION_TIMEOUT` | orchestrator | `72 hours` | No decision in time leaves the rule in Log |
-| `SECOPS_RULE_TTL_DAYS` | orchestrator | `14` | After this, the weekly review proposes disabling the rule |
+| `SECOPS_RULE_TTL_DAYS` | orchestrator | `14` | After this, the daily check proposes disabling the rule |
 | `SECOPS_FOUR_EYES` | orchestrator | `true` | Whoever opened a case cannot approve it |
 | `SECOPS_GATEWAY_HOSTNAME` | gateway | empty | Custom domain for the gateway; empty means no public hostname |
 | `SECOPS_TEAM_DOMAIN` | gateway | empty | Access team domain |
@@ -240,6 +244,7 @@ These depend on a real account and were not exercised by the offline tests. The 
 - The GraphQL dimension names used for JA4 in security events.
 - Where each Notifications alert type puts the zone in `data`. The gateway reads `zone_tag` or `zone_id` and falls back to `?zone=` on the webhook URL.
 - Whether `cf deploy` needs the declared secrets to exist before the first deploy.
+- The zone plan comes from `plan.legacy_id` in `GET /zones/{zone_id}`, which the API marks as deprecated. If it disappears, the plan reads as unknown and no template is skipped; the dry run still refuses Log on other plans.
 - The Deploy button with this three-Worker `cf` project.
 - `cf` is a release candidate (`1.0.0-rc.7`); commands and configuration may still change.
 
@@ -249,3 +254,9 @@ These depend on a real account and were not exercised by the offline tests. The 
 - Ship each Worker on its own with [gradual deployments](https://developers.cloudflare.com/workers/versions-and-deployments/gradual-deployments/).
 - Rotate the API tokens and `APPROVAL_KEY` before they expire, and review token permissions whenever the scope changes.
 - Whoever can deploy the broker controls what it does: deploy through reviewed CI with a token scoped to these Workers.
+- Two Cron Triggers run on the gateway: the weekly review (Mondays 06:00 UTC) and the daily upkeep (05:00 UTC), which opens expiry cases and closes open cases whose Workflow ended without closing them, for example an instance you terminated by hand. A failed run fails the invocation, so it shows in the dashboard's Cron events.
+- Alerts and Threat Events open at most three cases per zone at a time. Further alerts for that zone are answered with 202 and logged in the gateway's logs (`alert not opened`), so an alert storm cannot flood the case list or the model.
+
+### Retention
+
+Nothing is deleted automatically. Evidence in R2, and the cases, approvals and audit trail in D1, are what each approval was based on, so how long to keep them is your decision. To expire raw evidence, add an [R2 lifecycle rule](https://developers.cloudflare.com/r2/buckets/object-lifecycles/) on the `cases/` prefix of `secops-evidence`. The D1 rows still reference those objects, and the evidence view then shows the item without its raw body. Keep evidence at least as long as the rules it justified (`SECOPS_RULE_TTL_DAYS`) and as long as your audit policy requires.

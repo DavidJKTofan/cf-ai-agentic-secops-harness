@@ -28,6 +28,7 @@ export const t2: TemplateRenderer = {
 			expectedImpact: `Log only: requests to ${path} with ${fragment.label} are recorded, none are blocked.`,
 		};
 	},
+	needsEnterprise: "starts as a custom rule in Log",
 	promote: (body) => ({ ...body, action: "block" }),
 	promotedImpact: "Blocks requests to the path that carry the signal.",
 };

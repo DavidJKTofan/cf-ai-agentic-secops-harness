@@ -22,6 +22,7 @@ import {
 	prepareNextStages,
 	proposeExpiryRollback,
 	proposeLog,
+	readZonePlan,
 	storeDrafts,
 	type StepDeps,
 } from "./case-steps.ts";
@@ -142,11 +143,13 @@ export class SecOpsCase extends WorkflowEntrypoint<Env, CaseParams> {
 		// 3. Report, or propose the narrowest allowed change.
 		if (finding.claims.length === 0) return this.close(step, caseId, "insufficient_evidence", "no claim survived validation");
 		if (!settings.proposalsEnabled) return this.close(step, caseId, "report_only", "proposals are disabled (PROPOSALS_ENABLED is not \"true\")");
-		const candidate = chooseCandidate(finding, settings.allowedTemplates);
+		if (finding.candidates.length === 0) return this.close(step, caseId, "no_action", "no specialist recommended a template that passed validation");
+		const plan = await step.do("zone plan", COLLECT_STEP, (ctx) => readZonePlan(deps.broker, params.zoneId, attempts(ctx, COLLECT_STEP)));
+		const { candidate, skipped } = chooseCandidate(finding, settings.allowedTemplates, plan);
 		if (!candidate) {
 			const reason =
-				finding.candidates.length === 0
-					? "no specialist recommended a template that passed validation"
+				skipped.length > 0
+					? `no recommended template can run on this zone: ${skipped.join("; ")}. Act on the findings by hand.`
 					: `no recommended template is allowed (ALLOWED_TEMPLATES: ${settings.allowedTemplates.join(", ") || "none"})`;
 			return this.close(step, caseId, "no_action", reason);
 		}

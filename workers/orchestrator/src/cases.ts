@@ -45,29 +45,46 @@ interface CaseRow {
 
 export type CaseRecord = CaseRow;
 
-/** Inserts a case unless an open one exists for the same zone, trigger and ref. */
-export async function insertCase(db: D1Database, params: CaseParams, now: number): Promise<boolean> {
+/**
+ * Inserts a case unless an open one exists for the same zone, trigger and ref, or, with
+ * `cap`, unless the zone already has `cap` open cases for this trigger. One statement, so
+ * concurrent alerts cannot both pass the count.
+ */
+export async function insertCase(db: D1Database, params: CaseParams, now: number, cap?: number): Promise<boolean> {
 	const input = { zeroWire: params.zeroWire ?? null, alert: params.alert ?? null, expiryOf: params.expiryOf ?? null };
-	const result = await db
-		.prepare(
-			`INSERT INTO cases (id, zone_id, trigger, ref, opened_by, status, window_start, window_end, input_json, created_at, updated_at)
-			 VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?)
-			 ON CONFLICT DO NOTHING`,
-		)
-		.bind(
-			params.caseId,
-			params.zoneId,
-			params.trigger,
-			params.ref,
-			params.openedBy,
-			params.window.start,
-			params.window.end,
-			JSON.stringify(input),
-			iso(now),
-			iso(now),
-		)
-		.run();
+	const values = [
+		params.caseId,
+		params.zoneId,
+		params.trigger,
+		params.ref,
+		params.openedBy,
+		params.window.start,
+		params.window.end,
+		JSON.stringify(input),
+		iso(now),
+		iso(now),
+	];
+	const columns = `INSERT INTO cases (id, zone_id, trigger, ref, opened_by, status, window_start, window_end, input_json, created_at, updated_at)`;
+	const stmt =
+		cap === undefined
+			? db.prepare(`${columns} VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`).bind(...values)
+			: db
+					.prepare(
+						`${columns} SELECT ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?
+						 WHERE (SELECT COUNT(*) FROM cases WHERE zone_id = ? AND trigger = ? AND status != 'closed') < ?
+						 ON CONFLICT DO NOTHING`,
+					)
+					.bind(...values, params.zoneId, params.trigger, cap);
+	const result = await stmt.run();
 	return result.meta.changes > 0;
+}
+
+/** The newest open case for a zone and trigger. */
+export function newestOpenCase(db: D1Database, zoneId: string, trigger: CaseTrigger): Promise<{ id: string } | null> {
+	return db
+		.prepare(`SELECT id FROM cases WHERE zone_id = ? AND trigger = ? AND status != 'closed' ORDER BY created_at DESC LIMIT 1`)
+		.bind(zoneId, trigger)
+		.first<{ id: string }>();
 }
 
 export function findOpenCase(db: D1Database, zoneId: string, trigger: CaseTrigger, ref: string): Promise<{ id: string } | null> {
@@ -123,8 +140,27 @@ function toSummary(row: CaseRow): CaseSummary {
 	};
 }
 
-export async function listCases(db: D1Database, limit: number): Promise<CaseSummary[]> {
-	const { results } = await db.prepare(`SELECT * FROM cases ORDER BY created_at DESC LIMIT ?`).bind(limit).all<CaseRow>();
+/** Open cases not updated since `updatedBefore`, oldest first. */
+export async function staleOpenCases(db: D1Database, updatedBefore: number, limit: number): Promise<Array<{ id: string; workflow_instance_id: string | null; status: CaseStatus }>> {
+	const { results } = await db
+		.prepare(`SELECT id, workflow_instance_id, status FROM cases WHERE status != 'closed' AND updated_at < ? ORDER BY updated_at LIMIT ?`)
+		.bind(iso(updatedBefore), limit)
+		.all<{ id: string; workflow_instance_id: string | null; status: CaseStatus }>();
+	return results;
+}
+
+/** Newest first, keyset-paged on (created_at, id): `before` is the last case ID of the previous page. */
+export async function listCases(db: D1Database, limit: number, before?: string): Promise<CaseSummary[]> {
+	const stmt =
+		before === undefined
+			? db.prepare(`SELECT * FROM cases ORDER BY created_at DESC, id DESC LIMIT ?`).bind(limit)
+			: db
+					.prepare(
+						`SELECT * FROM cases WHERE (created_at, id) < (SELECT created_at, id FROM cases WHERE id = ?)
+						 ORDER BY created_at DESC, id DESC LIMIT ?`,
+					)
+					.bind(before, limit);
+	const { results } = await stmt.all<CaseRow>();
 	return results.map(toSummary);
 }
 

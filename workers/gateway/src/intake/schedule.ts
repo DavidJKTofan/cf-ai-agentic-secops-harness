@@ -1,13 +1,16 @@
-// The weekly Cron Trigger: one review case per zone in SCHEDULED_ZONES over the last
-// 7 days, and a rollback case for every applied harness rule past its expiry.
+// The Cron Triggers. Weekly: one review case per zone in SCHEDULED_ZONES over the last
+// 7 days. Daily: a rollback case for every applied harness rule past its expiry, and
+// open cases whose Workflow ended without closing them are closed.
 import { errorMessage, log, parseZoneList, type OpenCaseInput } from "@secops/shared";
 import { cases } from "../cases-client.ts";
 
 /**
  * Mondays 06:00 UTC. MON rather than a number: Cloudflare counts weekdays from 1 = Sunday.
- * Must match the schedule in cloudflare.config.ts (checked by test/architecture).
+ * Every *_CRON here must be a trigger in cloudflare.config.ts (checked by test/architecture).
  */
 export const WEEKLY_REVIEW_CRON = "0 6 * * MON";
+/** Every day at 05:00 UTC, so a rule outlives its expiry by a day at most. */
+export const DAILY_UPKEEP_CRON = "0 5 * * *";
 const REVIEW_WINDOW_MS = 7 * 86_400_000;
 const HOUR_MS = 3_600_000;
 
@@ -31,27 +34,43 @@ export function weeklyReviews(zones: string[], scheduledTime: number): OpenCaseI
 export interface ScheduleResult {
 	opened: string[];
 	expiryCases: string[];
+	reconciled: string[];
 	failures: string[];
 }
 
+async function reviews(rpc: ReturnType<typeof cases>, env: Env, scheduledTime: number, result: ScheduleResult): Promise<void> {
+	const inputs = weeklyReviews(parseZoneList(env.SCHEDULED_ZONES), scheduledTime);
+	const settled = await Promise.allSettled(inputs.map((input) => rpc.openCase(input)));
+	settled.forEach((s, i) => {
+		if (s.status === "fulfilled") result.opened.push(s.value.caseId);
+		else result.failures.push(`review of ${inputs[i]!.zoneId}: ${errorMessage(s.reason)}`);
+	});
+}
+
+async function upkeep(rpc: ReturnType<typeof cases>, result: ScheduleResult): Promise<void> {
+	const [expiry, reconcile] = await Promise.allSettled([rpc.openExpiryCases(), rpc.reconcileOpenCases()]);
+	if (expiry.status === "fulfilled") result.expiryCases = expiry.value.opened;
+	else result.failures.push(`expiry check: ${errorMessage(expiry.reason)}`);
+	if (reconcile.status === "fulfilled") result.reconciled = reconcile.value.closed;
+	else result.failures.push(`stale case check: ${errorMessage(reconcile.reason)}`);
+}
+
 export async function runSchedule(controller: Pick<ScheduledController, "cron" | "scheduledTime">, env: Env): Promise<ScheduleResult> {
-	const result: ScheduleResult = { opened: [], expiryCases: [], failures: [] };
-	if (controller.cron !== WEEKLY_REVIEW_CRON) {
+	const result: ScheduleResult = { opened: [], expiryCases: [], reconciled: [], failures: [] };
+	const rpc = cases(env);
+	if (controller.cron === WEEKLY_REVIEW_CRON) await reviews(rpc, env, controller.scheduledTime, result);
+	else if (controller.cron === DAILY_UPKEEP_CRON) await upkeep(rpc, result);
+	else {
 		log.warn("unknown cron; nothing to do", { worker: "gateway", cron: controller.cron });
 		return result;
 	}
-	const rpc = cases(env);
-	const reviews = weeklyReviews(parseZoneList(env.SCHEDULED_ZONES), controller.scheduledTime);
-	const settled = await Promise.allSettled(reviews.map((input) => rpc.openCase(input)));
-	settled.forEach((s, i) => {
-		if (s.status === "fulfilled") result.opened.push(s.value.caseId);
-		else result.failures.push(`review of ${reviews[i]!.zoneId}: ${errorMessage(s.reason)}`);
+	log.info("schedule ran", {
+		worker: "gateway",
+		cron: controller.cron,
+		opened: result.opened.length,
+		expiryCases: result.expiryCases.length,
+		reconciled: result.reconciled.length,
+		failures: result.failures,
 	});
-	try {
-		result.expiryCases = (await rpc.openExpiryCases()).opened;
-	} catch (err) {
-		result.failures.push(`expiry check: ${errorMessage(err)}`);
-	}
-	log.info("weekly schedule ran", { worker: "gateway", opened: result.opened.length, expiryCases: result.expiryCases.length, failures: result.failures });
 	return result;
 }

@@ -150,8 +150,23 @@ describe("buildProposal", () => {
 describe("chooseCandidate and proposal IDs", () => {
 	it("picks the narrowest allowed candidate", () => {
 		const f = { ...finding(T3), candidates: [T3, T1, T2] };
-		expect(chooseCandidate(f, ["T2_custom_rule_path_signal", "T1_ratelimit_fingerprint_path"])).toBe(T1);
-		expect(chooseCandidate(f, [])).toBeNull();
+		expect(chooseCandidate(f, ["T2_custom_rule_path_signal", "T1_ratelimit_fingerprint_path"])).toEqual({ candidate: T1, skipped: [] });
+		expect(chooseCandidate(f, [])).toEqual({ candidate: null, skipped: [] });
+	});
+
+	it("skips templates that start in Log on zones without an Enterprise plan", () => {
+		const all = ["T1_ratelimit_fingerprint_path", "T2_custom_rule_path_signal", "T3_managed_rule_override", "T4_false_positive_exception"] as const;
+		const f = { ...finding(T1), candidates: [T1, T2, T4] };
+		const pro = chooseCandidate(f, all, { plan: "pro", enterprise: false });
+		expect(pro.candidate).toBe(T4);
+		expect(pro.skipped).toEqual([
+			expect.stringMatching(/^T1_ratelimit_fingerprint_path .*Enterprise plan \(zone plan: pro\)$/),
+			expect.stringMatching(/^T2_custom_rule_path_signal starts as a custom rule in Log/),
+		]);
+		expect(chooseCandidate({ ...f, candidates: [T3] }, all, { plan: "business", enterprise: false })).toMatchObject({ candidate: null, skipped: [expect.stringMatching(/^T3/)] });
+		expect(chooseCandidate(f, all, { plan: "enterprise", enterprise: true })).toEqual({ candidate: T1, skipped: [] });
+		// Plan unknown: nothing is skipped; the dry run is still the check.
+		expect(chooseCandidate(f, all, null)).toEqual({ candidate: T1, skipped: [] });
 	});
 
 	it("derives stable, UUID-shaped proposal IDs per case and stage", async () => {

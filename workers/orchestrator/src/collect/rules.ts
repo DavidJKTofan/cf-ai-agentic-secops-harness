@@ -76,7 +76,8 @@ export function summarizeRuleset(phase: RulesetPhase, ruleset: { id?: string; ve
 
 export const rules: Collector = {
 	name: "rules",
-	fallbackId: RULES_IDS.http_ratelimit,
+	// A failure must not hide the other phases: each one is recorded as not checked.
+	fallbackIds: Object.values(RULES_IDS),
 	source: "rulesets_api",
 	appliesTo: () => true,
 	async collect(ctx) {

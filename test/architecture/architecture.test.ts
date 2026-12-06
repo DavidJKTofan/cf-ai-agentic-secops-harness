@@ -113,11 +113,12 @@ describe("privilege split (resolved build configuration)", () => {
 		expect(text(configs.broker, "HARNESS_PREFIX")).toBe(HARNESS_PREFIX);
 	});
 
-	it("runs the weekly review on the schedule the gateway handles", () => {
+	it("runs exactly the schedules the gateway handles", () => {
 		// Read from source: the gateway module needs Workers types, this suite runs in Node.
-		const handled = readFileSync(join(root, "workers/gateway/src/intake/schedule.ts"), "utf8").match(/export const WEEKLY_REVIEW_CRON = "([^"]+)"/)?.[1];
-		expect(handled).toBeDefined();
-		expect(configs.gateway.triggers).toEqual([{ type: "scheduled", schedule: handled }]);
+		const source = readFileSync(join(root, "workers/gateway/src/intake/schedule.ts"), "utf8");
+		const handled = [...source.matchAll(/export const [A-Z_]+_CRON = "([^"]+)"/g)].map((m) => m[1]);
+		expect(handled).toEqual(["0 6 * * MON", "0 5 * * *"]);
+		expect(configs.gateway.triggers).toEqual(handled.map((schedule) => ({ type: "scheduled", schedule })));
 	});
 });
 

@@ -3,7 +3,7 @@
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { CASES_METHODS, HARNESS_PREFIX, type CaseParams, type CaseStatus, type Proposal } from "@secops/shared";
-import { expiredRules, getCaseRow, insertCase, insertProposal, setApplied, setDryRun, setStatus } from "../src/cases.ts";
+import { closeCase, expiredRules, getCaseRow, insertCase, insertProposal, setApplied, setDryRun, setStatus } from "../src/cases.ts";
 import { storeItem } from "../src/evidence-store.ts";
 import { cases, newZone, openInput, TEST_APPROVAL_KEY } from "./helpers.ts";
 import { APPROVAL_TTL_MS, signApproval, type Approval } from "@secops/shared";
@@ -175,3 +175,71 @@ describe("expiry selection", () => {
 		expect((await expiredRules(env.DB, now)).map((p) => p.id)).not.toContain(expired.id);
 	});
 });
+
+describe("listCases", () => {
+	it("pages newest first by the last case ID of the previous page", async () => {
+		for (let i = 0; i < 3; i++) await seed("open");
+		const first = await cases().listCases({ limit: 2 });
+		const second = await cases().listCases({ limit: 2, before: first[1]!.id });
+		expect(first).toHaveLength(2);
+		expect(second.length).toBeGreaterThan(0);
+		expect(second.map((c) => c.id)).not.toContain(first[0]!.id);
+		expect(second.map((c) => c.id)).not.toContain(first[1]!.id);
+		const all = [...first, ...second];
+		for (let i = 1; i < all.length; i++) expect(all[i - 1]!.createdAt >= all[i]!.createdAt).toBe(true);
+		expect(await cases().listCases({ before: "not-a-case" })).toEqual([]);
+	});
+});
+
+describe("open alert cases per zone", () => {
+	it("opens no more than three alert cases per zone at once, and still deduplicates repeats", async () => {
+		const zoneId = newZone();
+		const seeded: string[] = [];
+		for (let i = 0; i < 3; i++) {
+			const { params } = await seed("collecting", { zoneId, ref: `alert:policy:2026-12-06T0${i}` });
+			seeded.push(params.caseId);
+		}
+		const capped = await cases().openCase({ ...openInput(zoneId), ref: "alert:policy:2026-12-06T03" });
+		expect(capped).toEqual({ caseId: seeded[2], created: false, capped: true });
+		// A repeat delivery of an open alert still returns its own case.
+		expect(await cases().openCase({ ...openInput(zoneId), ref: "alert:policy:2026-12-06T01" })).toEqual({ caseId: seeded[1], created: false });
+		// Other zones are not affected, and once a case closes there is room again.
+		const other: CaseParams = { ...openInput(newZone()), caseId: crypto.randomUUID() };
+		expect(await insertCase(env.DB, other, Date.now(), 3)).toBe(true);
+		await closeCase(env.DB, seeded[0]!, "no_action", "test", Date.now());
+		expect(await insertCase(env.DB, { ...openInput(zoneId), caseId: crypto.randomUUID(), ref: "alert:policy:2026-12-06T04" }, Date.now(), 3)).toBe(true);
+	});
+
+	it("does not cap other triggers", async () => {
+		const zoneId = newZone();
+		for (let i = 0; i < 4; i++) {
+			const params: CaseParams = { ...openInput(zoneId, { trigger: "zero_wire" }), caseId: crypto.randomUUID(), ref: `zw:${i}` };
+			expect(await insertCase(env.DB, params, Date.now())).toBe(true);
+		}
+	});
+});
+
+describe("reconcileOpenCases", () => {
+	const backdate = (caseId: string, ms: number) =>
+		env.DB.prepare(`UPDATE cases SET updated_at = ? WHERE id = ?`).bind(new Date(Date.now() - ms).toISOString(), caseId).run();
+
+	it("closes a stale open case whose Workflow instance does not exist", async () => {
+		const { params } = await seed("awaiting_approval");
+		await backdate(params.caseId, 2 * 60 * 60 * 1000);
+		const { closed } = await cases().reconcileOpenCases();
+		expect(closed).toContain(params.caseId);
+		const row = (await getCaseRow(env.DB, params.caseId))!;
+		expect(row).toMatchObject({ status: "closed", outcome: "error" });
+		expect(row.outcome_reason).toMatch(/Workflow no longer exists.*last status: awaiting_approval/);
+		expect((await cases().getCase(params.caseId))!.audit.some((e) => e.actor === "harness" && e.action === "case closed")).toBe(true);
+		// The open-case index no longer blocks the same zone, trigger and ref.
+		expect((await cases().openCase({ ...openInput(params.zoneId), ref: params.ref })).created).toBe(true);
+	});
+
+	it("leaves recently updated cases alone", async () => {
+		const { params } = await seed("collecting");
+		expect((await cases().reconcileOpenCases()).closed).not.toContain(params.caseId);
+		expect((await getCaseRow(env.DB, params.caseId))!.status).toBe("collecting");
+	});
+});
+

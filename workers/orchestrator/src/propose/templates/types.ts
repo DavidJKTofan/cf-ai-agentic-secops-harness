@@ -24,6 +24,11 @@ export interface TemplateRenderer {
 	/** The same rule, blocking. Absent for templates without a second stage. */
 	promote?(body: Record<string, unknown>): Record<string, unknown>;
 	promotedImpact?: string;
+	/**
+	 * Why the first stage needs an Enterprise zone, if it does. The Log action is
+	 * Enterprise-only for custom, rate limiting and managed rules.
+	 */
+	needsEnterprise?: string;
 }
 
 export class TemplateError extends Error {

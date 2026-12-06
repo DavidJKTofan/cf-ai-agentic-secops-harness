@@ -1,7 +1,7 @@
-// GET/POST /cases/new: an analyst opens a Zero Wire case. Zero Wire documents no API or
-// feed, so there is no poller: a person pastes the CVE ID and the briefing URL, and the
-// orchestrator snapshots the briefing once as untrusted evidence.
-import { CVE_ID, errorMessage, isZeroWireUrl, isZoneId, log, ZERO_WIRE_PREFIX, type OpenCaseInput } from "@secops/shared";
+// GET/POST /cases/new: an analyst opens a Zero Wire case. A person pastes the CVE ID and
+// the briefing URL, and the orchestrator snapshots that briefing once, from Radar's Zero
+// Wire JSON Feed, as untrusted evidence.
+import { CVE_ID, errorMessage, isZoneId, log, ZERO_WIRE_PREFIX, zeroWireSlug, type OpenCaseInput } from "@secops/shared";
 import type { Identity } from "../access.ts";
 import { cases } from "../cases-client.ts";
 import { isSameOrigin, readForm, redirect } from "../http.ts";
@@ -31,7 +31,7 @@ export function parseZeroWireForm(form: URLSearchParams, openedBy: string, now: 
 	};
 	const errors: string[] = [];
 	if (!CVE_ID.test(values.cveId)) errors.push("The CVE ID must look like CVE-2026-12345.");
-	if (!isZeroWireUrl(values.briefingUrl)) errors.push(`The briefing URL must start with ${ZERO_WIRE_PREFIX}.`);
+	if (!zeroWireSlug(values.briefingUrl)) errors.push(`The briefing URL must name one Zero Wire briefing, such as ${ZERO_WIRE_PREFIX}/nginx2root.`);
 	const zones = [...new Set(values.zones.toLowerCase().split(/[\s,]+/).filter(Boolean))];
 	const badZones = zones.filter((z) => !isZoneId(z));
 	if (zones.length === 0) errors.push("Enter at least one zone ID.");
@@ -58,7 +58,7 @@ export function parseZeroWireForm(form: URLSearchParams, openedBy: string, now: 
 
 export function zeroWireForm(values: Partial<ZeroWireValues> = {}, errors: string[] = []): SafeHtml {
 	return html`<h1>New Zero Wire case</h1>
-<p class="muted">Paste a briefing from <code>${ZERO_WIRE_PREFIX}</code>. The harness fetches it once, stores it as untrusted evidence and checks your zones for exposure. Nothing changes until a proposal is approved.</p>
+<p class="muted">Paste a briefing from <code>${ZERO_WIRE_PREFIX}</code>. The harness reads that briefing once from the Zero Wire JSON Feed, stores it as untrusted evidence and checks your zones for exposure. Nothing changes until a proposal is approved.</p>
 ${errors.length > 0 ? html`<div class="banner bad">${errors.map((e) => html`<div>${e}</div>`)}</div>` : ""}
 <form class="stack" method="post" action="/cases/new">
 <label>CVE ID <input name="cveId" required pattern="CVE-\\d{4}-\\d{4,7}" placeholder="CVE-2026-12345" value="${values.cveId ?? ""}"></label>

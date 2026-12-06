@@ -35,7 +35,7 @@ function byPath(rows: GroupRow[]) {
 
 export const trafficBaseline: Collector = {
 	name: "traffic-baseline",
-	fallbackId: TRAFFIC_BASELINE_ID,
+	fallbackIds: [TRAFFIC_BASELINE_ID],
 	source: "traffic_analytics",
 	appliesTo: (params) => params.trigger !== "expiry",
 	async collect(ctx) {

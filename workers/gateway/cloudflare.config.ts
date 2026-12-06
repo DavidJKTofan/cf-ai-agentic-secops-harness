@@ -1,5 +1,5 @@
 // secops-gateway: the only public Worker. It takes alerts (webhook), Zero Wire cases
-// (form), a weekly Cron Trigger and approval decisions. It holds no Cloudflare API token
+// (form), two Cron Triggers and approval decisions. It holds no Cloudflare API token
 // and has no binding to the broker: it can only open cases and pass signed decisions to
 // the orchestrator.
 //
@@ -30,9 +30,10 @@ export default defineConfig({
 		workersDev: false,
 		previewUrls: false,
 		...(hostname ? { domains: [hostname] } : {}),
-		// Weekly review of every zone in SCHEDULED_ZONES, plus rollback cases for expired
-		// harness rules. Must match WEEKLY_REVIEW_CRON in src/intake/schedule.ts.
-		triggers: [triggers.scheduled({ schedule: "0 6 * * MON" })],
+		// Weekly: a review of every zone in SCHEDULED_ZONES. Daily: rollback cases for
+		// expired harness rules, and stale cases closed. Must match the *_CRON constants in
+		// src/intake/schedule.ts.
+		triggers: [triggers.scheduled({ schedule: "0 6 * * MON" }), triggers.scheduled({ schedule: "0 5 * * *" })],
 		...(devEmail ? { access: { dev: { aud: DEV_AUD, identity: { email: devEmail, name: "Local developer" } } } } : {}),
 		observability: {
 			enabled: true,

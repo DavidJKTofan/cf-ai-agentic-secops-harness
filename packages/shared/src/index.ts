@@ -5,3 +5,4 @@ export * from "./errors.ts";
 export * from "./formats.ts";
 export * from "./log.ts";
 export * from "./duration.ts";
+export * from "./body.ts";

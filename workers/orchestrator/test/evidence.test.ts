@@ -12,8 +12,8 @@ import { intel } from "../src/collect/intel.ts";
 import { rules } from "../src/collect/rules.ts";
 import { securityEvents } from "../src/collect/security-events.ts";
 import { summarizeBriefing } from "../src/collect/zero-wire.ts";
-import { getItem, itemKey, listItems, manifestKey, sealPackage, storeItem, toFacts, type EvidenceDraft } from "../src/evidence-store.ts";
-import { htmlToText, redact, redactString } from "../src/redact.ts";
+import { getItem, itemKey, listItems, manifestKey, putOnce, readRaw, sealPackage, storeItem, toFacts, type EvidenceDraft } from "../src/evidence-store.ts";
+import { redact, redactString } from "../src/redact.ts";
 import { JA4, PATH, attackEvents, fakeBroker, newZone, openInput, pastWindow } from "./helpers.ts";
 
 const deps = () => ({ db: env.DB, bucket: env.EVIDENCE });
@@ -58,12 +58,45 @@ describe("redaction", () => {
 		expect(redactString("Basic dXNlcjpwYXNzd29yZA==")).toBe("Basic [redacted]");
 	});
 
-	it("turns a briefing page into text without scripts, styles or tags", () => {
-		const text = htmlToText("<style>p{}</style><p>Patch &amp; upgrade</p><script>steal()</script><b>now</b>", 100);
-		expect(text).toContain("Patch & upgrade");
-		expect(text).not.toMatch(/steal|<|p\{\}/);
-		const summary = summarizeBriefing("CVE-2026-0001", "https://radar.cloudflare.com/zero-wire/x", `<title>T</title><p>Rule ${"a".repeat(32)} protects "/wp-admin/admin-ajax.php"</p>`);
-		expect(summary).toMatchObject({ title: "T", ruleIdsMentioned: ["a".repeat(32)], pathsMentioned: ["/wp-admin/admin-ajax.php"] });
+	it("summarizes a Zero Wire feed item from its fields, capped and redacted", () => {
+		const summary = summarizeBriefing("CVE-2026-0001", "https://radar.cloudflare.com/zero-wire/x", {
+			title: "Example flaw",
+			content_text: `Rule ${"a".repeat(32)} protects "/wp-admin/admin-ajax.php". Header: Bearer ${"t".repeat(30)}`,
+			_zero_wire: {
+				slug: "x",
+				main_action: "patch",
+				summary: "S".repeat(5000),
+				cves: ["cve-2026-0001", 42],
+				recommended_action_steps: [{ text: "Upgrade.", links: [] }, "not a step"],
+				product_mitigations: { waf: { rules: [{ name: "Example RCE", plans: ["free", "paid"], cves: ["CVE-2026-0001"], default_action: "log" }, { plans: [] }] } },
+				assessment_prompt: "Assess whether my servers are affected.",
+				updates: [{ date: "2026-11-19", text: "Fix released.", links: [] }],
+			},
+		});
+		expect(summary).toMatchObject({
+			slug: "x",
+			title: "Example flaw",
+			mainAction: "patch",
+			cveListed: true,
+			cves: ["CVE-2026-0001"],
+			recommendedActions: ["Upgrade."],
+			wafRules: [{ name: "Example RCE", plans: ["free", "paid"], cves: ["CVE-2026-0001"], defaultAction: "log" }],
+			assessmentPrompt: "Assess whether my servers are affected.",
+			latestUpdate: { date: "2026-11-19", text: "Fix released." },
+			ruleIdsMentioned: ["a".repeat(32)],
+			pathsMentioned: ["/wp-admin/admin-ajax.php"],
+		});
+		expect((summary.summary as string).length).toBe(600);
+		expect(summary.excerpt).toContain("Bearer [redacted]");
+	});
+
+	it("summarizes a malformed feed item without throwing", () => {
+		expect(summarizeBriefing("CVE-2026-0001", "https://radar.cloudflare.com/zero-wire/x", { _zero_wire: "nope", title: 7 })).toMatchObject({
+			title: null,
+			cveListed: false,
+			wafRules: [],
+			latestUpdate: null,
+		});
 	});
 });
 
@@ -89,6 +122,22 @@ describe("evidence store", () => {
 		const second = (await getItem(env.DB, params.caseId, 1, "ev-security-events"))!;
 		expect(second).toEqual(first);
 		expect(await (await env.EVIDENCE.get(first.r2Key))!.text()).toContain('"attempt":1');
+	});
+
+	it("lets only one of two concurrent writers create an object", async () => {
+		const key = `test/${crypto.randomUUID()}.json`;
+		const [a, b] = await Promise.all([putOnce(env.EVIDENCE, key, '{"writer":"a"}'), putOnce(env.EVIDENCE, key, '{"writer":"b"}')]);
+		const stored = await (await env.EVIDENCE.get(key))!.text();
+		// Both callers get the hash of the one stored copy.
+		expect(a).toBe(b);
+		expect(a).toBe(await sha256Hex(stored));
+	});
+
+	it("reads only the first bytes of a large raw item", async () => {
+		const key = `test/${crypto.randomUUID()}.json`;
+		await env.EVIDENCE.put(key, "é".repeat(100));
+		expect(await readRaw(env.EVIDENCE, key, 11)).toEqual({ raw: "é".repeat(5), truncated: true });
+		expect(await readRaw(env.EVIDENCE, key, 200)).toEqual({ raw: "é".repeat(100), truncated: false });
 	});
 
 	it("rejects evidence IDs a model could not cite reliably", async () => {
@@ -121,6 +170,27 @@ describe("collectors", () => {
 		expect(item!.summary).toMatchObject({ totalEvents: 1190, windowComplete: true });
 		expect((item!.summary.topJa4 as Array<{ value: string }>)[0]!.value).toBe(JA4);
 		expect((item!.summary.topPaths as Array<{ value: string; share: number }>)[0]).toMatchObject({ value: PATH, share: 0.966 });
+	});
+
+	it("takes shares against the true total, not against the top rows", async () => {
+		const params = await newCase();
+		// 30 paths with 10 events each: the broker returns only the top 10 paths.
+		const events = Array.from({ length: 30 }, (_, i) => ({ count: 10, dimensions: { action: "block", clientRequestPath: `/p${i}` } }));
+		await fakeBroker().__configure(params.zoneId, { events });
+		const [item] = await securityEvents.collect(ctx(params));
+		expect(item!.summary).toMatchObject({ totalEvents: 300, byAction: [{ value: "block", share: 1 }] });
+		expect((item!.summary.topPaths as Array<{ share: number }>)[0]!.share).toBe(0.033);
+	});
+
+	it("records every phase as not_checked when the rules collector fails, not only one", async () => {
+		const params = await newCase();
+		await fakeBroker().__configure(params.zoneId, { fail: { rules: "[E_UPSTREAM] boom" } });
+		const drafts = await runCollector(rules, ctx(params), { current: 4, max: 4 });
+		expect(drafts.map((d) => [d.id, d.status])).toEqual([
+			["ev-rules-custom", "not_checked"],
+			["ev-rules-ratelimit", "not_checked"],
+			["ev-rules-managed", "not_checked"],
+		]);
 	});
 
 	it("records an unavailable source as not_checked, never as no_match", async () => {
@@ -167,6 +237,27 @@ describe("collectors", () => {
 		const drafts = await intel.collect(ctx(params));
 		expect(drafts.map((d) => d.id)).toEqual(["ev-intel-ip-1", "ev-intel-ip-2", "ev-intel-asn-1"]);
 		expect(drafts[0]!.summary).toMatchObject({ ip: "203.0.113.7", asnName: "EXAMPLE-NET" });
+	});
+
+	it("records one failed intel lookup as one not_checked item, and retries rate limits until the last attempt", async () => {
+		const params = await newCase();
+		const events = attackEvents().map((r, i) => ({ ...r, dimensions: { ...r.dimensions, clientIP: i === 0 ? "198.51.100.71" : "198.51.100.72" } }));
+		await fakeBroker().__configure(params.zoneId, { events });
+		for (const d of await securityEvents.collect(ctx(params))) await storeItem(deps(), params.caseId, 1, d);
+
+		await fakeBroker().__failIntel("198.51.100.71", "[E_UPSTREAM] intel lookup failed");
+		const drafts = await intel.collect(ctx(params));
+		expect(drafts.map((d) => [d.id, d.status])).toEqual([
+			["ev-intel-ip-1", "not_checked"],
+			["ev-intel-ip-2", "match"],
+			["ev-intel-asn-1", "match"],
+		]);
+		expect(drafts[0]!.reason).toMatch(/lookup failed: .*intel lookup failed/);
+
+		await fakeBroker().__failIntel("198.51.100.72", "[E_RETRYABLE] Cloudflare API returned 429");
+		await expect(intel.collect(ctx(params))).rejects.toThrow(/E_RETRYABLE/);
+		const last = await intel.collect({ ...ctx(params), finalAttempt: true });
+		expect(last.map((d) => d.status)).toEqual(["not_checked", "not_checked", "match"]);
 	});
 
 	it("supports absence only over a complete window", async () => {

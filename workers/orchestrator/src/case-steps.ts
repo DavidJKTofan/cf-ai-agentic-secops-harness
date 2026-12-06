@@ -13,6 +13,7 @@ import {
 	type Stage,
 	type TemplateCandidate,
 	type WriteResult,
+	type ZonePlanBody,
 } from "@secops/shared";
 import type { Attempt } from "./analyze/index.ts";
 import { audit, getProposal, insertProposal, latestAppliedBody, setApplied, setDryRun } from "./cases.ts";
@@ -43,6 +44,21 @@ export function usableRules(item: EvidenceItem | null): RulesSummary | null {
 function proposalFailure(err: unknown): ProposeResult {
 	if (err instanceof ProposalError) return { ok: false, kind: err.kind, reason: err.message };
 	throw err;
+}
+
+/**
+ * The zone's plan, so templates the plan cannot run are not proposed. Null when it could
+ * not be read: then nothing is filtered, and the dry run refuses what the zone cannot run.
+ */
+export async function readZonePlan(broker: BrokerRpc, zoneId: string, attempt: Attempt): Promise<ZonePlanBody | null> {
+	try {
+		const result = await broker.zonePlan(zoneId);
+		if (!result.available || !result.body) return null;
+		return { plan: result.body.plan, enterprise: result.body.enterprise === true };
+	} catch (err) {
+		if (isRetryableBrokerError(err) && attempt.current < attempt.max) throw err;
+		return null;
+	}
 }
 
 /** Builds and stores the first-stage (Log) proposal for the chosen candidate. */

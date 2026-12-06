@@ -4,7 +4,7 @@
 //
 // Tests seed case views with __seed(view, raws), read every call with __calls(), make a
 // call fail with __fail(key, message) (key: a zone ID for openCase, a case ID otherwise,
-// or "openExpiryCases"), and set what decide() returns with __decideResult(caseId, result).
+// "openExpiryCases" or "reconcileOpenCases"), and set what decide() returns with __decideResult(caseId, result).
 import { WorkerEntrypoint } from "cloudflare:workers";
 
 /** caseId → CaseView */
@@ -88,7 +88,9 @@ export default class FakeCases extends WorkerEntrypoint {
 
 	async listCases(options = {}) {
 		calls.push({ method: "listCases", options });
-		return [...cases.values()].reverse().slice(0, options.limit ?? 50).map(summary);
+		const all = [...cases.values()].reverse();
+		const start = options.before === undefined ? 0 : all.findIndex((c) => c.id === options.before) + 1;
+		return (start === 0 && options.before !== undefined ? [] : all.slice(start)).slice(0, options.limit ?? 50).map(summary);
 	}
 
 	async getEvidence(caseId, packageVersion, evidenceId) {
@@ -108,6 +110,12 @@ export default class FakeCases extends WorkerEntrypoint {
 		calls.push({ method: "openExpiryCases" });
 		failOnce("openExpiryCases");
 		return { opened: [] };
+	}
+
+	async reconcileOpenCases() {
+		calls.push({ method: "reconcileOpenCases" });
+		failOnce("reconcileOpenCases");
+		return { closed: [] };
 	}
 
 	// ── Test controls ──

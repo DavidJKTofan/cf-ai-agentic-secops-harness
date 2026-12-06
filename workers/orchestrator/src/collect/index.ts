@@ -29,9 +29,10 @@ export async function runCollector(
 	attempt: { current: number; max: number },
 ): Promise<EvidenceDraft[]> {
 	try {
-		return await collector.collect(ctx);
+		return await collector.collect({ ...ctx, finalAttempt: attempt.current >= attempt.max });
 	} catch (err) {
 		if (isRetryableBrokerError(err) && attempt.current < attempt.max) throw err;
-		return [notChecked(collector.fallbackId, collector.source, "-", `collector failed: ${errorMessage(err)}`, ctx.now)];
+		const reason = `collector failed: ${errorMessage(err)}`;
+		return collector.fallbackIds.map((id) => notChecked(id, collector.source, "-", reason, ctx.now));
 	}
 }

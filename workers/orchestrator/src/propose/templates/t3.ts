@@ -12,6 +12,7 @@ type ExecuteBody = Record<string, unknown> & {
 export const t3: TemplateRenderer = {
 	id: "T3_managed_rule_override",
 	phase: "http_request_firewall_managed",
+	needsEnterprise: "starts the managed rule in Log",
 	render({ caseId, proposalId, parameters, rules, prefix }) {
 		const { managedRulesetId = "", ruleId = "" } = parameters;
 		// Same checks as quote(), for IDs that never enter an expression.

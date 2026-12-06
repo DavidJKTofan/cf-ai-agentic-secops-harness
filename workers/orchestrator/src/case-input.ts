@@ -5,7 +5,7 @@ import {
 	CVE_ID,
 	isIsoDate,
 	isUuid,
-	isZeroWireUrl,
+	zeroWireSlug,
 	isZoneId,
 	type CaseTrigger,
 	type OpenCaseInput,
@@ -33,7 +33,7 @@ export function parseOpenCase(input: unknown): { ok: true; value: OpenCaseInput 
 		const cveId = i.zeroWire?.cveId;
 		const briefingUrl = i.zeroWire?.briefingUrl;
 		if (typeof cveId !== "string" || !CVE_ID.test(cveId)) return { ok: false, error: "zeroWire.cveId must look like CVE-2026-12345" };
-		if (!isZeroWireUrl(briefingUrl)) return { ok: false, error: "zeroWire.briefingUrl must be a radar.cloudflare.com/zero-wire URL" };
+		if (typeof briefingUrl !== "string" || !zeroWireSlug(briefingUrl)) return { ok: false, error: "zeroWire.briefingUrl must be a radar.cloudflare.com/zero-wire briefing URL" };
 		value.zeroWire = { cveId, briefingUrl };
 	}
 	if (i.alert !== undefined) {

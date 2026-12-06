@@ -8,13 +8,17 @@ import {
 	type Approval,
 	type BrokerRpc,
 	type ReadResult,
+	type ZeroWireFeedItem,
 	type RuleChange,
 	type RuleMatchesQuery,
 	type RulesetPhase,
+	type SecurityEventsBody,
 	type SecurityEventsQuery,
+	type ThreatEventsBody,
 	type ThreatEventsQuery,
 	type TrafficBaselineQuery,
 	type WriteResult,
+	type ZonePlanBody,
 } from "@secops/shared";
 import { applyChange, dryRunChange, zoneLock, type ChangeDeps } from "./changes.ts";
 import * as read from "./read.ts";
@@ -58,11 +62,15 @@ export default class CfApi extends WorkerEntrypoint<Env> implements BrokerRpc {
 		}
 	}
 
+	zonePlan(zoneId: string): Promise<ReadResult<ZonePlanBody>> {
+		return this.audited("zonePlan", { zoneId }, () => read.zonePlan(this.readContext(), zoneId));
+	}
+
 	getPhaseEntrypoint(zoneId: string, phase: RulesetPhase): Promise<ReadResult> {
 		return this.audited("getPhaseEntrypoint", { zoneId, phase }, () => read.getPhaseEntrypoint(this.readContext(), zoneId, phase));
 	}
 
-	securityEvents(query: SecurityEventsQuery): Promise<ReadResult> {
+	securityEvents(query: SecurityEventsQuery): Promise<ReadResult<SecurityEventsBody>> {
 		return this.audited("securityEvents", { zoneId: query?.zoneId }, () => read.securityEvents(this.readContext(), query));
 	}
 
@@ -84,11 +92,11 @@ export default class CfApi extends WorkerEntrypoint<Env> implements BrokerRpc {
 		return this.audited("asnIntel", { asn }, () => read.asnIntel(this.readContext(), asn));
 	}
 
-	threatEvents(query: ThreatEventsQuery): Promise<ReadResult> {
+	threatEvents(query: ThreatEventsQuery): Promise<ReadResult<ThreatEventsBody>> {
 		return this.audited("threatEvents", {}, () => read.threatEvents(this.readContext(), query));
 	}
 
-	zeroWireBriefing(url: string): Promise<ReadResult<string>> {
+	zeroWireBriefing(url: string): Promise<ReadResult<ZeroWireFeedItem>> {
 		return this.audited("zeroWireBriefing", {}, () => read.zeroWireBriefing(url, Date.now));
 	}
 

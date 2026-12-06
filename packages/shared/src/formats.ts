@@ -11,6 +11,14 @@ export const JA4 = /^[tqd][0-9a-z]{2}[di][0-9]{4}[0-9a-z]{2}_[0-9a-f]{12}_[0-9a-
 /** A URL path the harness may put in a rule: no quotes, spaces, backslashes or query strings. */
 export const SAFE_PATH = /^\/[A-Za-z0-9._~\-/]{0,200}$/;
 export const ZERO_WIRE_PREFIX = "https://radar.cloudflare.com/zero-wire";
+/** Cloudflare docs link to briefings under /security/zero-wire/, which redirects to /zero-wire/. */
+const ZERO_WIRE_SECURITY_PREFIX = "https://radar.cloudflare.com/security/zero-wire";
+/**
+ * Radar's Zero Wire JSON Feed: every briefing, with a published schema
+ * (https://radar.cloudflare.com/zero-wire/feed/schema.json). Unlike the briefing pages,
+ * it answers non-browser clients, so the broker reads briefings from here.
+ */
+export const ZERO_WIRE_FEED_URL = "https://radar.cloudflare.com/zero-wire/feed?format=json";
 /** Every rule the harness creates starts its description with this. The broker refuses any other rule. */
 export const HARNESS_PREFIX = "[secops-harness]";
 
@@ -27,8 +35,8 @@ export function parseZoneList(value: string | undefined): string[] {
 }
 
 /**
- * Accepts only Zero Wire briefing URLs on radar.cloudflare.com. Parsing first means
- * `https://radar.cloudflare.com.evil.example/zero-wire` and userinfo tricks fail.
+ * Accepts only URLs in Radar's Zero Wire section on radar.cloudflare.com. Parsing first
+ * means `https://radar.cloudflare.com.evil.example/zero-wire` and userinfo tricks fail.
  */
 export function isZeroWireUrl(value: unknown): value is string {
 	if (typeof value !== "string" || value.length > 300) return false;
@@ -38,15 +46,32 @@ export function isZeroWireUrl(value: unknown): value is string {
 	} catch {
 		return false;
 	}
+	const path = url.pathname.replace(/^\/security(?=\/zero-wire(\/|$))/, "");
 	return (
 		url.protocol === "https:" &&
 		url.hostname === "radar.cloudflare.com" &&
 		url.port === "" &&
 		url.username === "" &&
 		url.password === "" &&
-		(url.pathname === "/zero-wire" || url.pathname.startsWith("/zero-wire/")) &&
-		value.startsWith(ZERO_WIRE_PREFIX)
+		(path === "/zero-wire" || path.startsWith("/zero-wire/")) &&
+		(value.startsWith(ZERO_WIRE_PREFIX) || value.startsWith(ZERO_WIRE_SECURITY_PREFIX))
 	);
+}
+
+const BRIEFING_PATH = /^(?:\/security)?\/zero-wire\/([A-Za-z0-9][A-Za-z0-9-]{0,120})\/?$/;
+const NOT_BRIEFINGS = new Set(["feed", "rss"]);
+
+/**
+ * The briefing's slug (its identity in the feed) from a briefing URL such as
+ * https://radar.cloudflare.com/zero-wire/nginx2root. Null for the hub page, the feeds,
+ * a query string or anything outside Zero Wire.
+ */
+export function zeroWireSlug(value: unknown): string | null {
+	if (!isZeroWireUrl(value)) return null;
+	const url = new URL(value);
+	if (url.search !== "" || url.hash !== "") return null;
+	const slug = BRIEFING_PATH.exec(url.pathname)?.[1]?.toLowerCase() ?? null;
+	return slug && !NOT_BRIEFINGS.has(slug) ? slug : null;
 }
 
 export function isIsoDate(v: unknown): v is string {

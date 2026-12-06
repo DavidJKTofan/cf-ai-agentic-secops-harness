@@ -10,7 +10,7 @@ import { handleZeroWire } from "./intake/zero-wire.ts";
 import { withSecurityHeaders } from "./security-headers.ts";
 import { handleDecide } from "./ui/approvals.ts";
 import { caseDetail, evidenceDetail } from "./ui/case-detail.ts";
-import { casesList } from "./ui/cases.ts";
+import { CASES_PAGE, casesList } from "./ui/cases.ts";
 import { errorPage, page, STYLESHEET } from "./ui/layout.ts";
 
 const EVIDENCE_ID = /^ev-[a-z0-9-]{1,60}$/;
@@ -35,7 +35,14 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
 		return onlyMethods(request, ["GET"]) ?? new Response(STYLESHEET, { headers: { "Content-Type": "text/css; charset=utf-8", "Cache-Control": "private, max-age=3600" } });
 	}
 	if (pathname === "/") return onlyMethods(request, ["GET"]) ?? redirect("/cases");
-	if (pathname === "/cases") return onlyMethods(request, ["GET"]) ?? page("Cases", casesList(await cases(env).listCases({ limit: 100 })), { email });
+	if (pathname === "/cases") {
+		const blocked = onlyMethods(request, ["GET"]);
+		if (blocked) return blocked;
+		const before = searchParams.get("before");
+		if (before !== null && !isUuid(before)) return errorPage(400, "Bad request", "before must be a case ID.", email);
+		const list = await cases(env).listCases({ limit: CASES_PAGE + 1, ...(before ? { before } : {}) });
+		return page("Cases", casesList({ list, older: before !== null }), { email });
+	}
 	if (pathname === "/cases/new") return onlyMethods(request, ["GET", "POST"]) ?? handleZeroWire(request, env, identity);
 
 	const [first, caseId, action, version, evidenceId, ...rest] = pathname.split("/").slice(1);
@@ -78,6 +85,6 @@ export default {
 	async scheduled(controller, env): Promise<void> {
 		const result = await runSchedule(controller, env);
 		// Failing the invocation marks the Cron event as failed in the dashboard.
-		if (result.failures.length > 0) throw new Error(`weekly schedule had ${result.failures.length} failure(s): ${result.failures.join("; ")}`);
+		if (result.failures.length > 0) throw new Error(`schedule ${controller.cron} had ${result.failures.length} failure(s): ${result.failures.join("; ")}`);
 	},
 } satisfies ExportedHandler<Env>;

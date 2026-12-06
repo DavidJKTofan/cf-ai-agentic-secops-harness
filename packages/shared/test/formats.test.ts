@@ -1,12 +1,14 @@
 import { describe, expect, it } from "vite-plus/test";
 import { assertMaxDuration, parseDuration } from "../src/duration.ts";
 import { BROKER_ERROR_CODES, BrokerError, brokerErrorCode, isRetryableBrokerError } from "../src/errors.ts";
-import { isIp, isZeroWireUrl, JA4, parseZoneList, SAFE_PATH } from "../src/formats.ts";
+import { isIp, isZeroWireUrl, JA4, parseZoneList, SAFE_PATH, ZERO_WIRE_FEED_URL, zeroWireSlug } from "../src/formats.ts";
 
 describe("isZeroWireUrl", () => {
 	it.each([
 		"https://radar.cloudflare.com/zero-wire",
 		"https://radar.cloudflare.com/zero-wire/cve-2026-12345",
+		"https://radar.cloudflare.com/security/zero-wire/linux-ipv4-tcp-use-after-free",
+		ZERO_WIRE_FEED_URL,
 	])("accepts %s", (url) => expect(isZeroWireUrl(url)).toBe(true));
 
 	it.each([
@@ -16,10 +18,32 @@ describe("isZeroWireUrl", () => {
 		"https://user@radar.cloudflare.com/zero-wire/x",
 		"https://radar.cloudflare.com:8443/zero-wire/x",
 		"https://radar.cloudflare.com/zero-wirex",
+		"https://radar.cloudflare.com/security/zero-wirex/x",
+		"https://radar.cloudflare.com/security/traffic",
 		"https://radar.cloudflare.com/traffic",
 		"javascript:alert(1)",
 		42,
 	])("rejects %s", (url) => expect(isZeroWireUrl(url)).toBe(false));
+});
+
+describe("zeroWireSlug", () => {
+	it.each([
+		["https://radar.cloudflare.com/zero-wire/nginx2root", "nginx2root"],
+		["https://radar.cloudflare.com/zero-wire/nginx2root/", "nginx2root"],
+		["https://radar.cloudflare.com/security/zero-wire/linux-ipv4-tcp-use-after-free", "linux-ipv4-tcp-use-after-free"],
+		["https://radar.cloudflare.com/zero-wire/CVE-2026-0001", "cve-2026-0001"],
+	])("reads the slug of %s", (url, slug) => expect(zeroWireSlug(url)).toBe(slug));
+
+	it.each([
+		"https://radar.cloudflare.com/zero-wire",
+		"https://radar.cloudflare.com/zero-wire/",
+		"https://radar.cloudflare.com/zero-wire/rss",
+		ZERO_WIRE_FEED_URL,
+		"https://radar.cloudflare.com/zero-wire/a/b",
+		"https://radar.cloudflare.com/zero-wire/x?y=1",
+		"https://radar.cloudflare.com/zero-wire/x#top",
+		"https://radar.cloudflare.com.evil.example/zero-wire/x",
+	])("finds no briefing in %s", (url) => expect(zeroWireSlug(url)).toBeNull());
 });
 
 describe("parseZoneList", () => {

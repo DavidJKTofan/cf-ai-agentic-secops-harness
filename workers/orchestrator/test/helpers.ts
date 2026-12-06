@@ -46,7 +46,10 @@ export interface Scenario {
 	fail?: Partial<Record<"events" | "baseline" | "rules" | "matches", string | { times: number; message: string }>>;
 	dryRunErrors?: Partial<Record<Stage, string>>;
 	applyErrors?: Partial<Record<Stage, string>>;
-	briefing?: string;
+	/** A Zero Wire JSON Feed item. */
+	briefing?: Record<string, unknown>;
+	/** The zone's plan (default "enterprise"), or "unavailable". */
+	plan?: string;
 }
 
 interface FakeBroker {
@@ -54,6 +57,7 @@ interface FakeBroker {
 	__calls(zoneId: string): Promise<BrokerCall[]>;
 	__ruleset(zoneId: string, phase: RulesetPhase): Promise<{ id: string; version: string; rules: Array<Record<string, unknown>> } | null>;
 	__bumpVersion(zoneId: string, phase: RulesetPhase): Promise<void>;
+	__failIntel(ip: string, message: string): Promise<void>;
 }
 
 export const fakeBroker = () => env.CF_API as unknown as FakeBroker;

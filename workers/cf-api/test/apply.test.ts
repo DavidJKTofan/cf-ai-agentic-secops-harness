@@ -272,6 +272,35 @@ describe("promotion and rollback", () => {
 		expect(api.writes.filter((w) => w.method === "PATCH" && !w.dryRun).map((w) => w.body)).toEqual([promote.body, rollback.body]);
 	});
 
+	it("does not fail on drift when an earlier attempt PATCHed the rule but failed before recording it", async () => {
+		const zone = ZONES[7]!;
+		const create = createChange(zone);
+		const created = await broker.apply(create, await dryRunAndApprove(create));
+		const ruleset = api.rulesets.get(`${zone}:http_ratelimit`)!;
+		const promote: RuleChange = {
+			...create,
+			proposalId: uuid(),
+			stage: "block",
+			ruleId: created.ruleId,
+			baseVersion: created.version!,
+			body: rateLimitBody(create.caseId, create.proposalId, "block"),
+		};
+		const approval = await dryRunAndApprove(promote);
+		// Another PATCH, approved on the same version, whose body will not be on the live rule.
+		const other: RuleChange = { ...promote, proposalId: uuid(), body: rateLimitBody(create.caseId, create.proposalId, "log") };
+		const otherApproval = await dryRunAndApprove(other);
+		// Simulate the lost response: the PATCH landed (new version), but nothing was recorded.
+		const rule = ruleset.rules.find((r) => r.id === created.ruleId)!;
+		Object.assign(rule, JSON.parse(promote.body), { last_updated: new Date().toISOString() });
+		ruleset.version = String(Number(created.version) + 1);
+
+		const result = await broker.apply(promote, approval);
+		expect(result).toEqual({ dryRun: false, version: ruleset.version, ruleId: created.ruleId });
+		expect(api.persistedWrites.filter((w) => w.method === "PATCH")).toHaveLength(0);
+		// A PATCH whose body is not on the live rule still fails on drift.
+		await expect(broker.apply(other, otherApproval)).rejects.toThrow(/\[E_DRIFT\]/);
+	});
+
 	it("refuses a rollback body that would block", async () => {
 		const zone = ZONES[5]!;
 		const ruleset = api.rulesets.get(`${zone}:http_ratelimit`)!;

@@ -87,6 +87,19 @@ describe("case page", () => {
 		expect((await request("/cases", { method: "POST" })).status).toBe(405);
 	});
 
+	it("pages the case list by the last case shown, and refuses a malformed cursor", async () => {
+		for (let i = 0; i < 101; i++) await seeded();
+		const first = await (await request("/cases")).text();
+		const next = /href="\/cases\?before=([0-9a-f-]{36})"/.exec(first)?.[1];
+		expect(next).toBeDefined();
+		const older = await (await request(`/cases?before=${next}`)).text();
+		expect(older).toContain(`href="/cases">Newest cases`);
+		expect(older).not.toContain(`href="/cases/${next}"`);
+		const calls = (await fake().__calls()).filter((c) => c.method === "listCases");
+		expect(calls.at(-1)!.options).toEqual({ limit: 101, before: next });
+		expect((await request("/cases?before=1%20OR%201=1")).status).toBe(400);
+	});
+
 	it("lists cases and serves the stylesheet", async () => {
 		const { view } = await seeded();
 		const list = await (await request("/cases")).text();
@@ -143,9 +156,10 @@ describe("Zero Wire form", () => {
 	});
 
 	it.each([
-		["a look-alike host", { briefingUrl: "https://radar.cloudflare.com.evil.example/zero-wire/x" }, "The briefing URL must start with"],
-		["userinfo in the URL", { briefingUrl: "https://radar.cloudflare.com@evil.example/zero-wire/x" }, "The briefing URL must start with"],
-		["another Radar page", { briefingUrl: "https://radar.cloudflare.com/traffic" }, "The briefing URL must start with"],
+		["a look-alike host", { briefingUrl: "https://radar.cloudflare.com.evil.example/zero-wire/x" }, "The briefing URL must name one Zero Wire briefing"],
+		["userinfo in the URL", { briefingUrl: "https://radar.cloudflare.com@evil.example/zero-wire/x" }, "The briefing URL must name one Zero Wire briefing"],
+		["another Radar page", { briefingUrl: "https://radar.cloudflare.com/traffic" }, "The briefing URL must name one Zero Wire briefing"],
+		["the Zero Wire hub", { briefingUrl: "https://radar.cloudflare.com/zero-wire" }, "The briefing URL must name one Zero Wire briefing"],
 		["a malformed CVE ID", { cveId: "CVE-26-1" }, "The CVE ID must look like"],
 		["a malformed zone", { zones: "zone-one" }, "Not a zone ID"],
 		["too long a window", { hours: "500" }, "Look back between 1 and 168 hours"],

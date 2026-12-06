@@ -11,6 +11,7 @@ import {
 	type Stage,
 	type TemplateCandidate,
 	type TemplateId,
+	type ZonePlanBody,
 } from "@secops/shared";
 import type { RulesSummary } from "../collect/rules.ts";
 import { ExpressionError } from "./expression.ts";
@@ -46,9 +47,29 @@ export async function proposalIdFor(caseId: string, stage: Stage): Promise<strin
 	return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
 }
 
-/** The narrowest candidate whose template is allowed. Candidates arrive narrowest first. */
-export function chooseCandidate(finding: Finding, allowed: readonly TemplateId[]): TemplateCandidate | null {
-	return finding.candidates.find((c) => allowed.includes(c.template)) ?? null;
+export interface CandidateChoice {
+	candidate: TemplateCandidate | null;
+	/** Allowed templates passed over because the zone's plan cannot run their first stage. */
+	skipped: string[];
+}
+
+/**
+ * The narrowest candidate whose template is allowed and whose first stage the zone's plan
+ * supports. Candidates arrive narrowest first. With no plan (it could not be read), no
+ * template is skipped: the dry run still refuses what the zone cannot run.
+ */
+export function chooseCandidate(finding: Finding, allowed: readonly TemplateId[], plan: ZonePlanBody | null = null): CandidateChoice {
+	const skipped = new Set<string>();
+	for (const candidate of finding.candidates) {
+		if (!allowed.includes(candidate.template)) continue;
+		const needs = RENDERERS[candidate.template].needsEnterprise;
+		if (needs && plan && !plan.enterprise) {
+			skipped.add(`${candidate.template} ${needs}, which needs an Enterprise plan (zone plan: ${plan.plan})`);
+			continue;
+		}
+		return { candidate, skipped: [...skipped] };
+	}
+	return { candidate: null, skipped: [...skipped] };
 }
 
 function liveRuleset(rules: RulesSummary | null, phase: string): { rulesetId: string; version: string } {

@@ -69,6 +69,28 @@ function read(request, body, sourceVersion = null) {
 	return { request, sourceVersion, collectedAt: now(), available: true, body };
 }
 
+const EVENT_DIMENSIONS = ["action", "source", "ruleId", "clientIP", "clientAsn", "clientCountryName", "clientRequestHTTPHost", "clientRequestPath", "ja4"];
+
+/** Turns scenario rows (all dimensions per row) into the broker's securityEvents body: the total and a top 10 per dimension. */
+function eventsBody(rows) {
+	const total = rows.reduce((sum, r) => sum + r.count, 0);
+	const top = {};
+	for (const d of EVENT_DIMENSIONS) {
+		const counts = new Map();
+		for (const r of rows) {
+			const v = r.dimensions?.[d];
+			if (v === null || v === undefined || v === "") continue;
+			const key = JSON.stringify(v);
+			counts.set(key, (counts.get(key) ?? 0) + r.count);
+		}
+		top[d] = [...counts]
+			.sort((a, b) => b[1] - a[1])
+			.slice(0, 10)
+			.map(([key, count]) => ({ count, dimensions: { [d]: JSON.parse(key) } }));
+	}
+	return { total, top };
+}
+
 function maybeFail(z, what) {
 	const failure = z.scenario.fail?.[what];
 	if (failure) {
@@ -124,6 +146,13 @@ export default class FakeBroker extends WorkerEntrypoint {
 		return zone(zoneId).rulesets[phase] ?? null;
 	}
 
+	/** Makes every ipIntel lookup of `ip` fail with `message`. */
+	async __failIntel(ip, message) {
+		const g = global();
+		g.intelFailures ??= new Map();
+		g.intelFailures.set(ip, message);
+	}
+
 	/** Changes a ruleset behind the harness's back, to simulate drift. */
 	async __bumpVersion(zoneId, phase) {
 		const ruleset = zone(zoneId).rulesets[phase];
@@ -131,6 +160,14 @@ export default class FakeBroker extends WorkerEntrypoint {
 	}
 
 	// ── BrokerRpc ────────────────────────────────────────────────────────
+
+	async zonePlan(zoneId) {
+		const z = zone(zoneId);
+		z.calls.push({ method: "zonePlan" });
+		// scenario.plan: a plan name (default "enterprise") or "unavailable".
+		const plan = z.scenario.plan ?? "enterprise";
+		return read(`GET /zones/${zoneId}`, plan === "unavailable" ? plan : { plan, enterprise: plan === "enterprise" });
+	}
 
 	async getPhaseEntrypoint(zoneId, phase) {
 		const z = zone(zoneId);
@@ -148,7 +185,7 @@ export default class FakeBroker extends WorkerEntrypoint {
 		const z = zone(query.zoneId);
 		z.calls.push({ method: "securityEvents", window: query.window });
 		maybeFail(z, "events");
-		return read("graphql:firewallEventsAdaptiveGroups", z.scenario.events ?? []);
+		return read("graphql:firewallEventsAdaptiveGroups", eventsBody(z.scenario.events ?? []));
 	}
 
 	async trafficBaseline(query) {
@@ -167,6 +204,9 @@ export default class FakeBroker extends WorkerEntrypoint {
 
 	async ipIntel(ip) {
 		global().calls.push({ method: "ipIntel", ip });
+		// Global, so keyed by IP: each test that fails a lookup uses its own address.
+		const failure = global().intelFailures?.get(ip);
+		if (failure) throw fail(failure);
 		return read(`GET /intel/ip?ip=${ip}`, [{ ip, belongs_to_ref: { value: 64496, description: "EXAMPLE-NET", country: "US", type: "hosting_provider" }, risk_types: [] }]);
 	}
 
@@ -182,7 +222,8 @@ export default class FakeBroker extends WorkerEntrypoint {
 
 	async zeroWireBriefing(url) {
 		global().calls.push({ method: "zeroWireBriefing", url });
-		return read(url, global().scenario.briefing ?? "unavailable");
+		// scenario.briefing is a Zero Wire JSON Feed item.
+		return read(`GET https://radar.cloudflare.com/zero-wire/feed?format=json (item ${url.split("/").pop()})`, global().scenario.briefing ?? "unavailable", "sha256:fake");
 	}
 
 	async dryRun(change) {

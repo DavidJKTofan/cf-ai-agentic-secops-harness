@@ -28,6 +28,7 @@ export const t1: TemplateRenderer = {
 			expectedImpact: `Log only: requests from JA4 ${fingerprint} to ${path} above ${T1_DEFAULTS.requestsPerPeriod} per minute per data center are recorded, none are blocked.`,
 		};
 	},
+	needsEnterprise: "starts as a rate limiting rule in Log and counts by JA4 (Bot Management)",
 	promote: (body) => ({ ...body, action: "block" }),
 	promotedImpact: `Blocks JA4 fingerprint requests over ${T1_DEFAULTS.requestsPerPeriod} per minute per data center on the path for ${T1_DEFAULTS.mitigationTimeout / 60} minutes.`,
 };
