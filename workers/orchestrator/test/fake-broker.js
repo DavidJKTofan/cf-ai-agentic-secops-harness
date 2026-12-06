@@ -15,6 +15,8 @@ const RULESET_IDS = {
 	http_request_firewall_managed: "3".repeat(32),
 };
 const MANAGED_EXECUTE_RULE = "4".repeat(32);
+/** What managedRules returns for the Cloudflare Managed Ruleset unless a test sets scenario.managedRules. */
+const DEFAULT_MANAGED_RULES = [{ id: "6".repeat(32), description: "Generic Rules - Command Execution - Body", categories: ["generic", "rce"] }];
 
 // Thrown like the real broker's BrokerError (same class name), so the error crosses the
 // RPC boundary in the same shape as in production: "BrokerError: [E_CODE] message".
@@ -179,6 +181,16 @@ export default class FakeBroker extends WorkerEntrypoint {
 			return { request, sourceVersion: null, collectedAt: now(), available: false, reason: "no entry point ruleset exists for this phase", body: null };
 		}
 		return read(request, structuredClone(ruleset), String(ruleset.version));
+	}
+
+	async managedRules(zoneId, rulesetId) {
+		const z = zone(zoneId);
+		z.calls.push({ method: "managedRules", rulesetId });
+		maybeFail(z, "managedRules");
+		// scenario.managedRules: rules by managed ruleset ID, or "unavailable" for one ruleset.
+		const rules = z.scenario.managedRules?.[rulesetId] ?? (rulesetId === CLOUDFLARE_MANAGED_RULESET ? DEFAULT_MANAGED_RULES : "unavailable");
+		const body = rules === "unavailable" ? rules : { rulesetId, name: "Managed ruleset (fake)", version: "88", rules: structuredClone(rules) };
+		return read(`GET /zones/${zoneId}/rulesets/${rulesetId}`, body, "88");
 	}
 
 	async securityEvents(query) {

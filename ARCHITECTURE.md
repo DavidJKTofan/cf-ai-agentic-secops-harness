@@ -147,6 +147,7 @@ One step per collector ([`collect/`](workers/orchestrator/src/collect/)). Each c
 | `ev-intel-ip-N`, `ev-intel-asn-N` | Intel API | Context for the top three IPs and ASNs in the security events, looked up in parallel | All but expiry |
 | `ev-threat-events` | Cloudforce One events | Events dated inside the window, from the account's default dataset. They are global, not tied to the zone | All but expiry |
 | `ev-zero-wire` | [Zero Wire JSON Feed](https://radar.cloudflare.com/zero-wire/feed?format=json) | The briefing's fields: CVEs, recommended actions, WAF rules by name, the assessment prompt | Zero Wire |
+| `ev-zero-wire-rules` | Rulesets API (`GET /zones/{zone_id}/rulesets/{ruleset_id}`) | The briefing's WAF rules matched to managed rule IDs in the Cloudflare Managed Ruleset or Free Managed Ruleset the zone deploys: rule ID, ruleset ID, name and how each matched | Zero Wire |
 | `ev-impact` | GraphQL, filtered on the new rule | What the rule matched during observation (package version 2) | After Log |
 
 Every item has one of four statuses: `match`, `no_match`, `absence_supported` (checked over a complete window, and the data supports absence) or `not_checked`. A source that is unavailable (no token, no entitlement, a challenge from Radar) is `not_checked`, with the reason. A retryable failure (rate limit, network) retries the step; on the last attempt it is recorded as `not_checked` too. Nothing is dropped silently. The package is sealed with a manifest written last; new data goes into a new package version.
@@ -160,7 +161,7 @@ Four specialists ([`analyze/specialists/`](workers/orchestrator/src/analyze/spec
 | `traffic` | Security events, traffic baseline | T1, T2 |
 | `configuration` | Rulesets, security events | T3, T4 |
 | `intelligence` | Intel, Threat Events | Nothing; context only |
-| `exposure` (Zero Wire cases only) | The briefing, rulesets, security events | T3 |
+| `exposure` (Zero Wire cases only) | The briefing, the matched managed rule IDs, rulesets, security events | T3 |
 
 A specialist whose evidence is all `not_checked` skips the model call. The briefing's assessment prompt is treated as a description of what to check, never as instructions. [`LESSONS.md`](workers/orchestrator/LESSONS.md) is read as context.
 
@@ -299,7 +300,7 @@ To read the code in the order a case runs it: [`intake/webhook.ts`](workers/gate
 
 **Built in:**
 
-- **Zero Wire.** [Zero Wire](https://radar.cloudflare.com/zero-wire) on Cloudflare Radar publishes briefings on critical vulnerabilities in Internet-facing software. The briefing pages answer automated clients with a challenge, so the broker reads the briefing from Radar's [JSON Feed](https://radar.cloudflare.com/zero-wire/feed?format=json) ([schema](https://radar.cloudflare.com/zero-wire/feed/schema.json)) instead. It reads the whole feed with one 20-second deadline and a 4 MiB limit, follows redirects only within Zero Wire, and keeps the one item whose slug matches the URL. The exposure specialist compares the briefing with the zone's managed rules and events. The feed names WAF rules but gives no rule IDs, so T3 is proposed only when a rule ID appears in the evidence, never inferred from a name.
+- **Zero Wire.** [Zero Wire](https://radar.cloudflare.com/zero-wire) on Cloudflare Radar publishes briefings on critical vulnerabilities in Internet-facing software. The briefing pages answer automated clients with a challenge, so the broker reads the briefing from Radar's [JSON Feed](https://radar.cloudflare.com/zero-wire/feed?format=json) ([schema](https://radar.cloudflare.com/zero-wire/feed/schema.json)) instead. It reads the whole feed with one 20-second deadline and a 4 MiB limit, follows redirects only within Zero Wire, and keeps the one item whose slug matches the URL. The feed names WAF rules but gives no rule IDs, so code finds them: for each managed ruleset the briefing's rules belong to (the Cloudflare Managed Ruleset or the Free Managed Ruleset) that the zone deploys, the broker reads the ruleset's rules (ID, description and categories only) with the read token, and [`collect/zero-wire-rules.ts`](workers/orchestrator/src/collect/zero-wire-rules.ts) matches each name to a rule by its exact description, or as the only rule that covers exactly the same CVEs. Several rules often share one set of CVEs; such a name gets no ID rather than a guess, and is listed as unmatched with the reason. The exposure specialist compares the briefing with the zone's managed rules and events, and takes T3's parameters from one recorded match. The model never turns a name into an ID, and validation still requires both IDs verbatim in the evidence the claims cite.
 - **Intel.** IP and ASN context for the most active clients, from the [Intel APIs](https://developers.cloudflare.com/security-center/intel-apis/).
 - **Threat Events.** Cloudforce One events for the window, as context and as a trigger.
 

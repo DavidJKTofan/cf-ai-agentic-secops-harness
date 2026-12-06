@@ -5,11 +5,11 @@ import { setupNetwork } from "@msw/cloudflare";
 import { delay, http, HttpResponse } from "msw";
 import { ZERO_WIRE_FEED_URL, type BrokerRpc } from "@secops/shared";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
-import { checkWindow, getPhaseEntrypoint, zeroWireBriefing } from "../src/read.ts";
+import { checkWindow, getPhaseEntrypoint, managedRules, zeroWireBriefing } from "../src/read.ts";
 import { readSettings } from "../src/settings.ts";
 import { ACCOUNT_ID, UNMANAGED_ZONE, ZONES } from "./bindings.ts";
 import { FakeCloudflare } from "./fake-cloudflare.ts";
-import { RULESET_RL } from "./fixtures.ts";
+import { CLOUDFLARE_MANAGED_RULESET, MANAGED_RULE, RULESET_RL } from "./fixtures.ts";
 import { rpc } from "./rpc.ts";
 
 // Typed by the shared contract, so the tests also pin the RPC surface the orchestrator relies on.
@@ -310,6 +310,114 @@ describe("zeroWireBriefing", () => {
 		]) {
 			await expect(broker.zeroWireBriefing(bad), bad).rejects.toThrow(/\[E_INVALID\]/);
 		}
+	});
+});
+
+describe("managedRules", () => {
+	const RULESET_URL = "https://api.cloudflare.com/client/v4/zones/:zone/rulesets/:ruleset";
+	const managed = (rules: unknown[], overrides: Record<string, unknown> = {}) => ({
+		success: true,
+		errors: [],
+		messages: [],
+		result: {
+			id: CLOUDFLARE_MANAGED_RULESET,
+			name: "Cloudflare Managed Ruleset",
+			kind: "managed",
+			phase: "http_request_firewall_managed",
+			version: "93",
+			rules,
+			...overrides,
+		},
+	});
+
+	it("returns each rule's ID, description and categories only, read with the read token", async () => {
+		let seen: { url: string; auth: string } | null = null;
+		network.use(
+			http.get(RULESET_URL, ({ request }) => {
+				seen = { url: request.url, auth: request.headers.get("authorization") ?? "" };
+				return HttpResponse.json(
+					managed([
+						{
+							id: MANAGED_RULE,
+							version: "4",
+							action: "log",
+							categories: ["cve-2026-129289", "php", 7],
+							description: "PHP-FPM - CVE:CVE-2026-129289",
+							enabled: true,
+							ref: "e8c1a2d3",
+							last_updated: "2026-11-20T10:00:00Z",
+						},
+						{ id: "not-a-rule-id", description: "dropped" },
+						{ id: "9".repeat(32) },
+					]),
+				);
+			}),
+		);
+		const result = await broker.managedRules(ZONES[0]!, CLOUDFLARE_MANAGED_RULESET);
+		expect(result).toEqual({
+			request: `GET /zones/${ZONES[0]}/rulesets/${CLOUDFLARE_MANAGED_RULESET}`,
+			sourceVersion: "93",
+			collectedAt: expect.any(String),
+			available: true,
+			body: {
+				rulesetId: CLOUDFLARE_MANAGED_RULESET,
+				name: "Cloudflare Managed Ruleset",
+				version: "93",
+				rules: [
+					{ id: MANAGED_RULE, description: "PHP-FPM - CVE:CVE-2026-129289", categories: ["cve-2026-129289", "php"] },
+					{ id: "9".repeat(32), description: "", categories: [] },
+				],
+			},
+		});
+		const call = seen as unknown as { url: string; auth: string };
+		expect(call.url).toBe(`https://api.cloudflare.com/client/v4/zones/${ZONES[0]}/rulesets/${CLOUDFLARE_MANAGED_RULESET}`);
+		expect(call.auth).toBe(`Bearer ${env.CF_READ_TOKEN}`);
+	});
+
+	it("refuses unmanaged zones and malformed ruleset IDs before calling the API", async () => {
+		await expect(broker.managedRules(UNMANAGED_ZONE, CLOUDFLARE_MANAGED_RULESET)).rejects.toThrow(/\[E_POLICY\]/);
+		await expect(broker.managedRules(ZONES[0]!, "../phases/http_ratelimit/entrypoint")).rejects.toThrow(/\[E_INVALID\]/);
+		await expect(broker.managedRules(ZONES[0]!, CLOUDFLARE_MANAGED_RULESET.toUpperCase())).rejects.toThrow(/\[E_INVALID\]/);
+	});
+
+	it("returns only managed rulesets of the managed rules phase", async () => {
+		network.use(http.get(RULESET_URL, () => HttpResponse.json(managed([{ id: MANAGED_RULE, description: "x" }], { kind: "zone" }))));
+		expect(await broker.managedRules(ZONES[0]!, RULESET_RL)).toMatchObject({
+			available: false,
+			reason: "not a managed ruleset of http_request_firewall_managed",
+			body: null,
+		});
+		network.use(http.get(RULESET_URL, () => HttpResponse.json(managed([], { phase: "ddos_l7" }))));
+		expect(await broker.managedRules(ZONES[0]!, CLOUDFLARE_MANAGED_RULESET)).toMatchObject({ available: false });
+	});
+
+	it("reports a missing ruleset, a missing permission or a missing token as unavailable", async () => {
+		network.use(http.get(RULESET_URL, () => HttpResponse.json({ success: false, errors: [{ code: 10003, message: "not found" }] }, { status: 404 })));
+		expect(await broker.managedRules(ZONES[0]!, CLOUDFLARE_MANAGED_RULESET)).toMatchObject({ available: false, reason: "no such managed ruleset for this zone" });
+
+		network.use(http.get(RULESET_URL, () => HttpResponse.json({ success: false, errors: [{ code: 10000, message: "Authentication error" }] }, { status: 403 })));
+		expect((await broker.managedRules(ZONES[0]!, CLOUDFLARE_MANAGED_RULESET)).reason).toMatch(/not authorized.*Authentication error/);
+
+		const result = await managedRules({ token: undefined, settings: readSettings(env), now: Date.now }, ZONES[0]!, CLOUDFLARE_MANAGED_RULESET);
+		expect(result).toMatchObject({ available: false, reason: "CF_READ_TOKEN is not configured" });
+	});
+
+	it("stops reading a response larger than 4 MiB, and retries rate limits", async () => {
+		// Streamed with no Content-Length, so the limit must hold while reading.
+		const chunk = new Uint8Array(64 * 1024).fill(0x20);
+		let sent = 0;
+		const endless = new ReadableStream<Uint8Array>({
+			pull(controller) {
+				sent += chunk.byteLength;
+				controller.enqueue(chunk);
+			},
+		});
+		network.use(http.get(RULESET_URL, () => new HttpResponse(endless, { headers: { "content-type": "application/json" } })));
+		await expect(broker.managedRules(ZONES[0]!, CLOUDFLARE_MANAGED_RULESET)).rejects.toThrow(/\[E_UPSTREAM\].*larger than 4 MiB/);
+		expect(sent).toBeLessThan(6 * 1024 * 1024);
+
+		network.use(http.get(RULESET_URL, () => HttpResponse.json({ success: false, errors: [{ code: 10429, message: "Too many requests" }] }, { status: 429 })));
+		await expect(broker.managedRules(ZONES[0]!, CLOUDFLARE_MANAGED_RULESET)).rejects.toThrow(/\[E_RETRYABLE\]/);
 	});
 });
 

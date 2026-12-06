@@ -9,6 +9,7 @@ import {
 	type CaseStatus,
 	type CaseView,
 	type CasesRpc,
+	type ManagedRuleInfo,
 	type OpenCaseInput,
 	type RulesetPhase,
 	type SpecialistOutput,
@@ -36,6 +37,7 @@ export interface BrokerCall {
 	ruleId?: string | null;
 	body?: string;
 	phase?: RulesetPhase;
+	rulesetId?: string;
 }
 
 export interface Scenario {
@@ -43,7 +45,9 @@ export interface Scenario {
 	baseline?: GroupRow[];
 	matches?: GroupRow[];
 	rulesets?: Partial<Record<RulesetPhase, unknown>>;
-	fail?: Partial<Record<"events" | "baseline" | "rules" | "matches", string | { times: number; message: string }>>;
+	/** managedRules by ruleset ID, or "unavailable". Default: one generic rule in the Cloudflare Managed Ruleset. */
+	managedRules?: Record<string, ManagedRuleInfo[] | "unavailable">;
+	fail?: Partial<Record<"events" | "baseline" | "rules" | "matches" | "managedRules", string | { times: number; message: string }>>;
 	dryRunErrors?: Partial<Record<Stage, string>>;
 	applyErrors?: Partial<Record<Stage, string>>;
 	/** A Zero Wire JSON Feed item. */

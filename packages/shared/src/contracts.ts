@@ -101,10 +101,32 @@ export interface ZonePlanBody {
 	enterprise: boolean;
 }
 
+/** One rule of a managed ruleset. Managed rules come without expressions. */
+export interface ManagedRuleInfo {
+	id: string;
+	/** The rule's name in the dashboard, for example "PHP-FPM - CVE:CVE-2026-129289". */
+	description: string;
+	/** Tags such as "php" or "cve-2026-129289". */
+	categories: string[];
+}
+
+/**
+ * managedRules: the rules of one WAF managed ruleset as the zone sees it, from
+ * GET /zones/{zone_id}/rulesets/{ruleset_id}. Each rule carries only its ID, description
+ * and categories.
+ */
+export interface ManagedRulesBody {
+	rulesetId: string;
+	name: string;
+	version: string;
+	rules: ManagedRuleInfo[];
+}
+
 /** secops-cf-api: the only path to the Cloudflare API. */
 export interface BrokerRpc {
 	zonePlan(zoneId: string): Promise<ReadResult<ZonePlanBody>>;
 	getPhaseEntrypoint(zoneId: string, phase: RulesetPhase): Promise<ReadResult>;
+	managedRules(zoneId: string, rulesetId: string): Promise<ReadResult<ManagedRulesBody>>;
 	securityEvents(query: SecurityEventsQuery): Promise<ReadResult<SecurityEventsBody>>;
 	trafficBaseline(query: TrafficBaselineQuery): Promise<ReadResult>;
 	ruleMatches(query: RuleMatchesQuery): Promise<ReadResult>;
@@ -119,6 +141,7 @@ export interface BrokerRpc {
 export const BROKER_METHODS = [
 	"zonePlan",
 	"getPhaseEntrypoint",
+	"managedRules",
 	"securityEvents",
 	"trafficBaseline",
 	"ruleMatches",

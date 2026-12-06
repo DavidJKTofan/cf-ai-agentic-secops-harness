@@ -4,8 +4,9 @@ import type { ValidatedAnalysis } from "@secops/shared";
 import { synthesize } from "../src/analyze/synthesis.ts";
 import { traffic } from "../src/analyze/specialists/traffic.ts";
 import { configuration } from "../src/analyze/specialists/configuration.ts";
+import { exposure } from "../src/analyze/specialists/exposure.ts";
 import { validateOutput, type ManifestEntry } from "../src/validate.ts";
-import { JA4, PATH, output } from "./helpers.ts";
+import { CLOUDFLARE_MANAGED_RULESET, JA4, MANAGED_RULE, PATH, output } from "./helpers.ts";
 
 const ITEMS: ManifestEntry[] = [
 	{ id: "ev-security-events", status: "match", summary: { topPaths: [{ value: PATH, count: 900 }], topJa4: [{ value: JA4, count: 1150 }] } },
@@ -132,6 +133,36 @@ describe("validateOutput", () => {
 		);
 		expect(result.recommendedTemplate).toBeNull();
 		expect(result.dropped.at(-1)?.reason).toBe("parameter path does not appear in the cited evidence");
+	});
+
+	it("takes a Zero Wire T3 rule ID only from the matched-rules item, never from the rule's name in the briefing", () => {
+		const items: ManifestEntry[] = [
+			{ id: "ev-zero-wire", status: "match", summary: { wafRules: [{ name: "Example - CVE:CVE-2026-0001", cves: ["CVE-2026-0001"], defaultAction: "log" }], ruleIdsMentioned: [] } },
+			{
+				id: "ev-zero-wire-rules",
+				status: "match",
+				summary: { matches: [{ name: "Example - CVE:CVE-2026-0001", managedRulesetId: CLOUDFLARE_MANAGED_RULESET, ruleId: MANAGED_RULE, matchedBy: "description" }] },
+			},
+		];
+		const t3 = (evidence_ids: string[]) =>
+			validateOutput({
+				raw: output({
+					claims: [claim(evidence_ids)],
+					classification: "exploit_attempt",
+					recommended_template: "T3_managed_rule_override",
+					parameters: { managedRulesetId: CLOUDFLARE_MANAGED_RULESET, ruleId: MANAGED_RULE },
+				}),
+				items,
+				specialist: exposure,
+				meta: { ...META, promptVersion: exposure.promptVersion },
+			});
+		const fromName = t3(["ev-zero-wire"]);
+		expect(fromName.recommendedTemplate).toBeNull();
+		expect(fromName.dropped.at(-1)?.reason).toBe("parameter managedRulesetId does not appear in the cited evidence");
+		expect(t3(["ev-zero-wire", "ev-zero-wire-rules"])).toMatchObject({
+			recommendedTemplate: "T3_managed_rule_override",
+			parameters: { managedRulesetId: CLOUDFLARE_MANAGED_RULESET, ruleId: MANAGED_RULE },
+		});
 	});
 
 	it("accepts choice parameters from the catalog without evidence", () => {

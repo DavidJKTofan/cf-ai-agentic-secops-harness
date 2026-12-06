@@ -2,7 +2,7 @@ import type { SpecialistDefinition } from "./types.ts";
 
 export const exposure: SpecialistDefinition = {
 	name: "exposure",
-	promptVersion: "exposure-v2",
+	promptVersion: "exposure-v3",
 	sources: ["zero_wire", "rulesets_api", "security_analytics"],
 	templates: ["T3_managed_rule_override"],
 	appliesTo: (trigger) => trigger === "zero_wire",
@@ -14,8 +14,15 @@ events; which managed rules cover the CVE (wafRules lists them by name, with the
 managed rulesets that include them and their default action; a default action of log
 means matching requests still reach the origin); whether the zone deploys that managed
 ruleset and in which action; and whether the rule matched.
-If the evidence names a managed rule ID (ruleIdsMentioned, or the configuration) that is
-deployed but not blocking, you may recommend T3_managed_rule_override with
-{"managedRulesetId", "ruleId"} copied from the evidence. Never infer a rule ID from a
-rule's name.`,
+ev-zero-wire-rules gives the rule IDs: code matched each name in wafRules to a rule of a
+managed ruleset the zone deploys, read from the Rulesets API. Each entry of matches has
+the name, managedRulesetId, ruleId, matchedBy (description: the rule's description is
+the name; cves: the only rule in that ruleset covering exactly the same CVEs),
+defaultAction and overriddenOnZone. A name in unmatched has no rule ID.
+If a matched rule is deployed but not blocking (defaultAction log and overriddenOnZone
+false, or the events show it only logging), you may recommend T3_managed_rule_override
+with {"managedRulesetId", "ruleId"} copied from that one entry of matches, and cite
+ev-zero-wire-rules. Never infer a rule ID from a rule's name, never pair a ruleId with
+another entry's managedRulesetId, and do not use an ID that appears only in the
+briefing's text (ruleIdsMentioned).`,
 };

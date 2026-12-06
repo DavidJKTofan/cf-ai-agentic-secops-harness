@@ -51,7 +51,7 @@ flowchart LR
 
 Every case is one [Workflow](https://developers.cloudflare.com/workflows/) instance:
 
-1. **Collect.** One step per source (security events, traffic baseline, rulesets, IP and ASN intel, Threat Events, the Zero Wire briefing from Radar's JSON Feed). Each item is redacted, stored once in R2 with its SHA-256, and indexed in D1 with a status: `match`, `no_match`, `absence_supported` or `not_checked`. `not_checked` never counts as "nothing found".
+1. **Collect.** One step per source (security events, traffic baseline, rulesets, IP and ASN intel, Threat Events, the Zero Wire briefing from Radar's JSON Feed, and the managed rule IDs of the WAF rules the briefing names). Each item is redacted, stored once in R2 with its SHA-256, and indexed in D1 with a status: `match`, `no_match`, `absence_supported` or `not_checked`. `not_checked` never counts as "nothing found".
 2. **Analyze.** Four specialists (traffic, configuration, intelligence, exposure) run in parallel, each a single JSON Mode model call with no tools. They see only evidence facts, delimited as untrusted data.
 3. **Validate.** Code, not a model, drops every claim that cites nothing, cites an unknown item, relies on `not_checked` evidence, or claims absence without `absence_supported` evidence. Template parameters must appear in the cited evidence. Synthesis is deterministic.
 4. **Propose.** The model may only pick a template (T1–T4) and parameters; code renders the rule, always in Log first, with a description prefix the broker enforces. Templates that start in Log are skipped on zones that are not on an Enterprise plan (see [Requirements](#requirements)).
