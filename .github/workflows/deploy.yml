@@ -25,27 +25,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: production
-    env:
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-      SECOPS_MANAGED_ZONES: ${{ vars.SECOPS_MANAGED_ZONES }}
-      SECOPS_ACCOUNT_ID: ${{ vars.SECOPS_ACCOUNT_ID }}
-      SECOPS_BROKER_MODE: ${{ vars.SECOPS_BROKER_MODE }}
-      SECOPS_MAX_CHANGES_PER_ZONE_PER_HOUR: ${{ vars.SECOPS_MAX_CHANGES_PER_ZONE_PER_HOUR }}
-      SECOPS_AI_GATEWAY_ID: ${{ vars.SECOPS_AI_GATEWAY_ID }}
-      SECOPS_AI_MODEL: ${{ vars.SECOPS_AI_MODEL }}
-      SECOPS_PROPOSALS_ENABLED: ${{ vars.SECOPS_PROPOSALS_ENABLED }}
-      SECOPS_ALLOWED_TEMPLATES: ${{ vars.SECOPS_ALLOWED_TEMPLATES }}
-      SECOPS_OBSERVATION_WINDOW: ${{ vars.SECOPS_OBSERVATION_WINDOW }}
-      SECOPS_APPROVAL_TIMEOUT: ${{ vars.SECOPS_APPROVAL_TIMEOUT }}
-      SECOPS_PROMOTION_TIMEOUT: ${{ vars.SECOPS_PROMOTION_TIMEOUT }}
-      SECOPS_RULE_TTL_DAYS: ${{ vars.SECOPS_RULE_TTL_DAYS }}
-      SECOPS_FOUR_EYES: ${{ vars.SECOPS_FOUR_EYES }}
-      SECOPS_GATEWAY_HOSTNAME: ${{ vars.SECOPS_GATEWAY_HOSTNAME }}
-      SECOPS_TEAM_DOMAIN: ${{ vars.SECOPS_TEAM_DOMAIN }}
-      SECOPS_ACCESS_AUD: ${{ vars.SECOPS_ACCESS_AUD }}
-      SECOPS_SCHEDULED_ZONES: ${{ vars.SECOPS_SCHEDULED_ZONES }}
-      SECOPS_APPROVERS: ${{ vars.SECOPS_APPROVERS }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -57,4 +36,27 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      # The token and the SECOPS_* settings reach only this step: not npm ci's install
+      # scripts, and not the tests, which use their own test bindings.
       - run: npm run deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          SECOPS_MANAGED_ZONES: ${{ vars.SECOPS_MANAGED_ZONES }}
+          SECOPS_ACCOUNT_ID: ${{ vars.SECOPS_ACCOUNT_ID }}
+          SECOPS_BROKER_MODE: ${{ vars.SECOPS_BROKER_MODE }}
+          SECOPS_MAX_CHANGES_PER_ZONE_PER_HOUR: ${{ vars.SECOPS_MAX_CHANGES_PER_ZONE_PER_HOUR }}
+          SECOPS_AI_GATEWAY_ID: ${{ vars.SECOPS_AI_GATEWAY_ID }}
+          SECOPS_AI_MODEL: ${{ vars.SECOPS_AI_MODEL }}
+          SECOPS_PROPOSALS_ENABLED: ${{ vars.SECOPS_PROPOSALS_ENABLED }}
+          SECOPS_ALLOWED_TEMPLATES: ${{ vars.SECOPS_ALLOWED_TEMPLATES }}
+          SECOPS_OBSERVATION_WINDOW: ${{ vars.SECOPS_OBSERVATION_WINDOW }}
+          SECOPS_APPROVAL_TIMEOUT: ${{ vars.SECOPS_APPROVAL_TIMEOUT }}
+          SECOPS_PROMOTION_TIMEOUT: ${{ vars.SECOPS_PROMOTION_TIMEOUT }}
+          SECOPS_RULE_TTL_DAYS: ${{ vars.SECOPS_RULE_TTL_DAYS }}
+          SECOPS_FOUR_EYES: ${{ vars.SECOPS_FOUR_EYES }}
+          SECOPS_GATEWAY_HOSTNAME: ${{ vars.SECOPS_GATEWAY_HOSTNAME }}
+          SECOPS_TEAM_DOMAIN: ${{ vars.SECOPS_TEAM_DOMAIN }}
+          SECOPS_ACCESS_AUD: ${{ vars.SECOPS_ACCESS_AUD }}
+          SECOPS_SCHEDULED_ZONES: ${{ vars.SECOPS_SCHEDULED_ZONES }}
+          SECOPS_APPROVERS: ${{ vars.SECOPS_APPROVERS }}

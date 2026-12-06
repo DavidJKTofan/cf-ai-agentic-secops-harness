@@ -64,10 +64,20 @@ describe("parseDuration", () => {
 });
 
 describe("broker error codes", () => {
-	it("survives the RPC boundary as a message prefix", () => {
-		const err = new Error(new BrokerError(BROKER_ERROR_CODES.approval, "invalid signature").message);
-		expect(brokerErrorCode(err)).toBe("E_APPROVAL");
-		expect(isRetryableBrokerError(err)).toBe(false);
+	it("survives the RPC boundary, where the class name is prepended to the message", () => {
+		// What the orchestrator receives when the broker throws a BrokerError over a service binding.
+		const overRpc = new Error(`BrokerError: ${new BrokerError(BROKER_ERROR_CODES.policy, "zone is not in MANAGED_ZONES").message}`);
+		expect(brokerErrorCode(overRpc)).toBe("E_POLICY");
+		expect(isRetryableBrokerError(overRpc)).toBe(false);
+		// And when the message arrives unchanged.
+		const plain = new Error(new BrokerError(BROKER_ERROR_CODES.approval, "invalid signature").message);
+		expect(brokerErrorCode(plain)).toBe("E_APPROVAL");
+		expect(isRetryableBrokerError(plain)).toBe(false);
+	});
+
+	it("only reads a code at the start of the message", () => {
+		expect(brokerErrorCode(new Error("upstream said [E_POLICY] somewhere"))).toBeNull();
+		expect(brokerErrorCode(new Error("BrokerError: [E_UNKNOWN] x"))).toBeNull();
 	});
 
 	it("retries busy, rate-limited and unknown errors", () => {

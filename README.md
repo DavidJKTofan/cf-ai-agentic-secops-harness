@@ -106,13 +106,15 @@ npm ci
 npm test
 ```
 
-Copy each `.dev.vars.example` to `.dev.vars` in the same folder (`workers/cf-api`, `workers/gateway`) and fill in values, then:
+Workers AI has no local simulation, so the orchestrator connects to it remotely: sign in first with `npx cf auth login`. To approve proposals locally, copy each `.dev.vars.example` to `.dev.vars` in the same folder (`workers/cf-api`, `workers/gateway`) and fill in values; without them, `cf dev` warns about missing secrets and everything else still works. Then:
 
 ```bash
 npm run dev
 ```
 
-This starts the gateway on http://localhost:5173 (broker on 5174, orchestrator on 5175), applies the orchestrator's D1 migrations locally, and simulates Access with the identity `analyst@example.com` (set `SECOPS_DEV_ACCESS_EMAIL` to change it). Open a Zero Wire case from the UI to follow one end to end. Without tokens and managed zones, the broker refuses reads, so the case ends as `insufficient_evidence`. Workers AI has no local simulation: model calls need `npx cf auth login`.
+This applies the orchestrator's D1 migrations to its local database, then starts the broker (port 5174), the orchestrator (5175) and the gateway (http://localhost:5173), each once the one before it is listening. The gateway simulates Access with the identity `analyst@example.com` (set `SECOPS_DEV_ACCESS_EMAIL` to change it). Wait for "All three Workers are up". The orchestrator takes about 20 seconds to connect to Workers AI. On the first run after an install or a config change, Vite optimizes dependencies, and calls between the Workers fail with "Network connection lost" for up to a minute more; the script waits that out. If you restart one Worker, restart all three.
+
+Open a Zero Wire case from the UI to follow one end to end. Without tokens and managed zones, the broker refuses every read, so each evidence item is `not_checked`. The specialists then skip the model call, and the case ends as `insufficient_evidence`. Local Explorer at http://localhost:5175/cdn-cgi/local/explorer shows the Workflow instance with each step, and the local D1 database (`DB-secops-orchestrator`).
 
 ## Deploy with the cf CLI
 

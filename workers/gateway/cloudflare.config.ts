@@ -32,7 +32,7 @@ export default defineConfig({
 		...(hostname ? { domains: [hostname] } : {}),
 		// Weekly review of every zone in SCHEDULED_ZONES, plus rollback cases for expired
 		// harness rules. Must match WEEKLY_REVIEW_CRON in src/intake/schedule.ts.
-		triggers: [triggers.scheduled({ schedule: "0 6 * * 1" })],
+		triggers: [triggers.scheduled({ schedule: "0 6 * * MON" })],
 		...(devEmail ? { access: { dev: { aud: DEV_AUD, identity: { email: devEmail, name: "Local developer" } } } } : {}),
 		observability: {
 			enabled: true,

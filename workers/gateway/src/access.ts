@@ -82,17 +82,20 @@ export async function verifyAccessJwt(token: string, opts: { host: string; aud: 
 	if (parts.length !== 3 || !parts.every((p) => B64URL.test(p))) return fail("malformed token");
 	const [encodedHeader, encodedPayload, encodedSignature] = parts as [string, string, string];
 
-	let header: { alg?: unknown; kid?: unknown };
-	let claims: AccessClaims;
+	let header: { alg?: unknown; kid?: unknown } | null;
+	let claims: AccessClaims | null;
+	let signature: Uint8Array<ArrayBuffer>;
 	try {
 		header = JSON.parse(new TextDecoder().decode(fromBase64Url(encodedHeader)));
 		claims = JSON.parse(new TextDecoder().decode(fromBase64Url(encodedPayload)));
+		signature = fromBase64Url(encodedSignature);
 	} catch {
 		return fail("malformed token");
 	}
+	// JSON.parse accepts "null", numbers and arrays too; only objects are a header or claims.
+	if (!isObject(header) || !isObject(claims)) return fail("malformed token");
 	if (header.alg !== "RS256") return fail("unexpected algorithm");
 	if (typeof header.kid !== "string" || header.kid.length === 0 || header.kid.length > 200) return fail("no key ID");
-	if (typeof claims !== "object" || claims === null) return fail("malformed token");
 
 	let key: CryptoKey | null;
 	try {
@@ -102,7 +105,7 @@ export async function verifyAccessJwt(token: string, opts: { host: string; aud: 
 	}
 	if (!key) return fail("unknown signing key");
 	const signed = new TextEncoder().encode(`${encodedHeader}.${encodedPayload}`);
-	const valid = await crypto.subtle.verify("RSASSA-PKCS1-v1_5", key, fromBase64Url(encodedSignature), signed);
+	const valid = await crypto.subtle.verify("RSASSA-PKCS1-v1_5", key, signature, signed);
 	if (!valid) return fail("bad signature");
 
 	if (claims.iss !== `https://${opts.host}`) return fail("wrong issuer");
@@ -164,6 +167,11 @@ async function fetchKeys(host: string, now: number): Promise<KeySet> {
 	return { host, keys, fetchedAt: now };
 }
 
+function isObject(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Throws on input that is not valid base64url (for example a length of 1 mod 4). */
 function fromBase64Url(value: string): Uint8Array<ArrayBuffer> {
 	const base64 = value.replaceAll("-", "+").replaceAll("_", "/") + "=".repeat((4 - (value.length % 4)) % 4);
 	const binary = atob(base64);

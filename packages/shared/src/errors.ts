@@ -21,7 +21,9 @@ export const BROKER_ERROR_CODES = {
 
 export type BrokerErrorCode = (typeof BROKER_ERROR_CODES)[keyof typeof BROKER_ERROR_CODES];
 
-const CODE_RE = /^\[(E_[A-Z_]+)\]\s?/;
+// Across a service binding, workerd delivers a thrown BrokerError as a plain Error whose
+// message starts with the class name ("BrokerError: [E_POLICY] ..."), so allow that prefix.
+const CODE_RE = /^(?:[A-Za-z]*Error: )?\[(E_[A-Z_]+)\]\s?/;
 
 export class BrokerError extends Error {
 	constructor(

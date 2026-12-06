@@ -36,14 +36,19 @@ export async function readForm(request: Request, max: number): Promise<URLSearch
 }
 
 /**
- * A state-changing request must come from a page of this gateway. Browsers send Origin
- * on every POST; Sec-Fetch-Site, where sent, must say same-origin too.
+ * A state-changing request must come from a page of this gateway.
+ *
+ * Browsers that send Fetch Metadata say where a request came from in Sec-Fetch-Site; it
+ * must be same-origin. They may also send `Origin: null` on a same-origin form POST (under
+ * a no-referrer policy, for example), so "null" is accepted only alongside same-origin.
+ * Without Sec-Fetch-Site, Origin must name this gateway exactly.
  */
 export function isSameOrigin(request: Request): boolean {
 	const origin = request.headers.get("Origin");
-	if (!origin || origin !== new URL(request.url).origin) return false;
+	const ownOrigin = new URL(request.url).origin;
 	const site = request.headers.get("Sec-Fetch-Site");
-	return site === null || site === "same-origin";
+	if (site !== null) return site === "same-origin" && (origin === null || origin === "null" || origin === ownOrigin);
+	return origin === ownOrigin;
 }
 
 export function json(body: unknown, status = 200): Response {

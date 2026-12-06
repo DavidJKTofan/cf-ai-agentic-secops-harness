@@ -1,7 +1,7 @@
 // secops-gateway entry point: routing only. The webhook is the one path outside Access;
 // every other path needs a verified Access identity before anything else happens.
 import { errorMessage, isUuid, log } from "@secops/shared";
-import { identify } from "./access.ts";
+import { identify, teamHost } from "./access.ts";
 import { cases } from "./cases-client.ts";
 import { redirect, text } from "./http.ts";
 import { runSchedule } from "./intake/schedule.ts";
@@ -66,11 +66,12 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
 
 export default {
 	async fetch(request, env, ctx): Promise<Response> {
+		const accessTeamHost = teamHost(env.TEAM_DOMAIN);
 		try {
-			return withSecurityHeaders(await route(request, env, ctx));
+			return withSecurityHeaders(await route(request, env, ctx), accessTeamHost);
 		} catch (err) {
 			log.error("request failed", { worker: "gateway", path: new URL(request.url).pathname, error: errorMessage(err) });
-			return withSecurityHeaders(text("Something went wrong. The error was logged.", 500));
+			return withSecurityHeaders(text("Something went wrong. The error was logged.", 500), accessTeamHost);
 		}
 	},
 

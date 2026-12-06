@@ -3,6 +3,7 @@
 import { exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { alertTime, ALERT_WINDOW_MS, parseAlert } from "../src/intake/alert-payload.ts";
+import { readCapped } from "../src/http.ts";
 import { secretMatches } from "../src/intake/webhook.ts";
 import { TEST_WEBHOOK_SECRET } from "./bindings.ts";
 import { fake, newZone, openCalls, ORIGIN } from "./helpers.ts";
@@ -56,6 +57,26 @@ describe("webhook authentication", () => {
 		expect(get.headers.get("Allow")).toBe("POST");
 		expect((await post("x".repeat(70 * 1024))).status).toBe(413);
 		expect((await post("{not json")).status).toBe(400);
+	});
+
+	it("caps a streamed body that declares no length, or less than it sends", async () => {
+		/** `count` chunks of 16 KiB, sent as a stream (no Content-Length of its own). */
+		const stream = (count: number) =>
+			new ReadableStream<Uint8Array>({
+				start(controller) {
+					for (let i = 0; i < count; i++) controller.enqueue(new Uint8Array(16 * 1024).fill(0x78));
+					controller.close();
+				},
+			});
+		const streamed = (count: number, headers: Record<string, string> = {}) =>
+			new Request(`${ORIGIN}/webhooks/notifications`, { method: "POST", body: stream(count), headers: { "cf-webhook-auth": TEST_WEBHOOK_SECRET, ...headers } });
+
+		expect(streamed(5).headers.get("Content-Length")).toBeNull();
+		expect(await readCapped(streamed(5), 64 * 1024)).toBeNull();
+		expect(await readCapped(streamed(5, { "Content-Length": "10" }), 64 * 1024)).toBeNull();
+		expect(await readCapped(streamed(2), 64 * 1024)).toHaveLength(32 * 1024);
+		// End to end: 80 KiB streamed to the webhook is refused before it is parsed.
+		expect((await exports.default.fetch(streamed(5))).status).toBe(413);
 	});
 });
 

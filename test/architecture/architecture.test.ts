@@ -49,6 +49,12 @@ beforeAll(() => {
 const bindingsOfType = (c: WorkerConfig, type: string) => Object.entries(c.env).filter(([, b]) => b.type === type).map(([name]) => name).sort();
 const text = (c: WorkerConfig, name: string) => c.env[name]?.value;
 
+/** Module specifiers in static, side-effect, re-export, dynamic and require imports. */
+function importSpecs(source: string): string[] {
+	const pattern = /\bfrom\s+["']([^"']+)["']|\bimport\s+["']([^"']+)["']|\bimport\s*\(\s*["']([^"']+)["']\s*\)|\brequire\s*\(\s*["']([^"']+)["']\s*\)/g;
+	return [...source.matchAll(pattern)].map((m) => m[1] ?? m[2] ?? m[3] ?? m[4]!);
+}
+
 describe("privilege split (resolved build configuration)", () => {
 	it("keeps the broker and the orchestrator private: no workers.dev, Preview URLs, routes, domains or fetch triggers", () => {
 		for (const key of ["broker", "orchestrator"] as const) {
@@ -75,11 +81,24 @@ describe("privilege split (resolved build configuration)", () => {
 		expect(bindingsOfType(configs.gateway, "secret")).toEqual(["APPROVAL_KEY", "WEBHOOK_SECRET"]);
 	});
 
-	it("lets only the orchestrator reach the broker, and the gateway only the orchestrator", () => {
-		const targets = (c: WorkerConfig) => Object.values(c.env).filter((b) => b.type === "worker").map((b) => b.worker);
-		expect(targets(configs.gateway)).toEqual(["secops-orchestrator"]);
-		expect(targets(configs.orchestrator)).toEqual(["secops-cf-api"]);
-		expect(targets(configs.broker)).toEqual([]);
+	it("lets only the orchestrator reach the broker, and the gateway only the orchestrator, through any binding", () => {
+		// Service, Durable Object and Workflow bindings all name a Worker; each one reaches into it.
+		const reaches = (c: WorkerConfig) => [...new Set(Object.values(c.env).flatMap((b) => (b.worker && b.worker !== c.name ? [b.worker] : [])))].sort();
+		expect(reaches(configs.gateway)).toEqual(["secops-orchestrator"]);
+		expect(reaches(configs.orchestrator)).toEqual(["secops-cf-api"]);
+		expect(reaches(configs.broker)).toEqual([]);
+	});
+
+	it("gives each Worker only the kinds of binding its role needs", () => {
+		const ALLOWED: Record<WorkerKey, string[]> = {
+			broker: ["durable-object", "secret", "text"],
+			orchestrator: ["ai", "d1", "r2", "text", "worker", "workflow"],
+			gateway: ["secret", "text", "worker"],
+		};
+		for (const key of Object.keys(WORKERS) as WorkerKey[]) {
+			const extra = Object.entries(configs[key].env).filter(([, b]) => !ALLOWED[key].includes(b.type));
+			expect(extra.map(([name, b]) => `${name}: ${b.type}`), key).toEqual([]);
+		}
 	});
 
 	it("gives only the orchestrator storage and models", () => {
@@ -173,12 +192,19 @@ describe("source rules", () => {
 		}
 	});
 
+	it("finds every kind of import it checks", () => {
+		const sample = `import a from "./a"; export * from "./b"; import "./c"; const d = await import("./d"); const e = require("./e");`;
+		expect(importSpecs(sample)).toEqual(["./a", "./b", "./c", "./d", "./e"]);
+	});
+
 	it("never imports code across Worker folders; @secops/shared is the only shared code", () => {
 		for (const key of Object.keys(WORKERS) as WorkerKey[]) {
 			const base = join(root, WORKERS[key]);
 			for (const file of src(key)) {
-				for (const [, spec] of code(file).matchAll(/\bfrom\s+["']([^"']+)["']|import\s*\(\s*["']([^"']+)["']/g)) {
-					if (!spec) continue;
+				const body = code(file);
+				// A computed specifier cannot be checked, so it is not allowed.
+				expect(body, `${rel(file)} has a dynamic import of a computed specifier`).not.toMatch(/\bimport\s*\(\s*[^"'\s]/);
+				for (const spec of importSpecs(body)) {
 					expect(spec, `${rel(file)} imports ${spec}`).not.toMatch(/^secops-(cf-api|orchestrator|gateway)/);
 					if (spec.startsWith(".")) expect(resolve(dirname(file), spec).startsWith(`${base}/`), `${rel(file)} imports ${spec}`).toBe(true);
 				}

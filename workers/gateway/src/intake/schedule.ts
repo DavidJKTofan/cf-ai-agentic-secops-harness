@@ -3,8 +3,11 @@
 import { errorMessage, log, parseZoneList, type OpenCaseInput } from "@secops/shared";
 import { cases } from "../cases-client.ts";
 
-/** Must match the schedule in cloudflare.config.ts (checked by test/architecture). */
-export const WEEKLY_REVIEW_CRON = "0 6 * * 1";
+/**
+ * Mondays 06:00 UTC. MON rather than a number: Cloudflare counts weekdays from 1 = Sunday.
+ * Must match the schedule in cloudflare.config.ts (checked by test/architecture).
+ */
+export const WEEKLY_REVIEW_CRON = "0 6 * * MON";
 const REVIEW_WINDOW_MS = 7 * 86_400_000;
 const HOUR_MS = 3_600_000;
 

@@ -80,18 +80,42 @@ describe("refusing a decision", () => {
 		expect(await decideCalls(failed.view.id)).toEqual([]);
 	});
 
+	/** The browser form post with some headers replaced (a string) or removed (null). */
+	const postWith = (proposal: { id: string; stage: string; requestSha256: string }, changes: Record<string, string | null>) => {
+		const init = form(decision(proposal));
+		const headers = new Headers(init.headers);
+		for (const [name, value] of Object.entries(changes)) {
+			if (value === null) headers.delete(name);
+			else headers.set(name, value);
+		}
+		return { ...init, headers };
+	};
+
 	it.each([
-		["no Origin", { Origin: "" }],
+		["no Origin and no Fetch Metadata", { Origin: null, "Sec-Fetch-Site": null }],
 		["another Origin", { Origin: "https://evil.example" }],
+		["another Origin without Fetch Metadata", { Origin: "https://evil.example", "Sec-Fetch-Site": null }],
 		["a cross-site fetch", { "Sec-Fetch-Site": "cross-site" }],
-	])("refuses %s with 403 (CSRF)", async (_name, headers) => {
+		["a same-site fetch from a sibling subdomain", { Origin: "https://other.example.com", "Sec-Fetch-Site": "same-site" }],
+		["Origin null from a cross-site page (sandboxed frame)", { Origin: "null", "Sec-Fetch-Site": "cross-site" }],
+		["Origin null without Fetch Metadata", { Origin: "null", "Sec-Fetch-Site": null }],
+	])("refuses %s with 403 (CSRF)", async (_name, changes) => {
 		const { view, proposal } = await seeded();
-		const init = form(decision(proposal), headers);
-		const h = new Headers(init.headers);
-		if (h.get("Origin") === "") h.delete("Origin");
-		const response = await request(`/cases/${view.id}/decide`, { ...init, headers: h });
+		const response = await request(`/cases/${view.id}/decide`, postWith(proposal, changes));
 		expect(response.status).toBe(403);
 		expect(await decideCalls(view.id)).toEqual([]);
+	});
+
+	it.each([
+		// What browsers send on a same-origin form post from a page with Referrer-Policy: no-referrer.
+		["Origin null with Sec-Fetch-Site same-origin", { Origin: "null" }],
+		// Older browsers send no Fetch Metadata; the Origin alone must match.
+		["a matching Origin without Fetch Metadata", { "Sec-Fetch-Site": null }],
+	])("accepts %s", async (_name, changes) => {
+		const { view, proposal } = await seeded();
+		const response = await request(`/cases/${view.id}/decide`, postWith(proposal, changes));
+		expect(response.status).toBe(303);
+		expect(await decideCalls(view.id)).toHaveLength(1);
 	});
 
 	it("refuses without Access, and refuses malformed forms", async () => {

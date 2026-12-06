@@ -2,10 +2,14 @@
 // and the headers that keep the page inert. Also the Zero Wire form.
 import { describe, expect, it } from "vitest";
 import { CASES_METHODS } from "@secops/shared";
-import { CONTENT_SECURITY_POLICY } from "../src/security-headers.ts";
+import { contentSecurityPolicy } from "../src/security-headers.ts";
+import { TEAM } from "./bindings.ts";
 import { lineDiff } from "../src/ui/diff.ts";
 import { escapeHtml, html } from "../src/ui/html.ts";
 import { fake, form, newZone, openCalls, request, seeded } from "./helpers.ts";
+
+/** The policy for the test team domain (TEAM_DOMAIN in test/bindings.ts). */
+const CSP = contentSecurityPolicy(TEAM);
 
 const XSS = `<script>alert("x")</script><img src=x onerror=alert(1)>`;
 
@@ -44,7 +48,7 @@ describe("case page", () => {
 		const page = await response.text();
 		expect(page).not.toMatch(/<script|<img|onerror=alert\(1\)>/i);
 		expect(page).toContain("&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;");
-		expect(response.headers.get("Content-Security-Policy")).toBe(CONTENT_SECURITY_POLICY);
+		expect(response.headers.get("Content-Security-Policy")).toBe(CSP);
 	});
 
 	it("disables approval when the dry run failed, and tells the opener about four-eyes", async () => {
@@ -96,14 +100,17 @@ describe("case page", () => {
 describe("security headers", () => {
 	it("sets a strict policy on every response, including errors", async () => {
 		for (const response of [await request("/cases"), await request("/nope"), await request("/cases", { as: null })]) {
-			expect(response.headers.get("Content-Security-Policy")).toBe(CONTENT_SECURITY_POLICY);
+			expect(response.headers.get("Content-Security-Policy")).toBe(CSP);
 			expect(response.headers.get("X-Content-Type-Options")).toBe("nosniff");
-			expect(response.headers.get("Referrer-Policy")).toBe("no-referrer");
+			// same-origin, not no-referrer: under no-referrer browsers send `Origin: null` on form posts.
+			expect(response.headers.get("Referrer-Policy")).toBe("same-origin");
 			expect(response.headers.get("Cache-Control")).toBe("no-store");
 		}
-		expect(CONTENT_SECURITY_POLICY).toContain("frame-ancestors 'none'");
-		expect(CONTENT_SECURITY_POLICY).toContain("form-action 'self'");
-		expect(CONTENT_SECURITY_POLICY).not.toMatch(/script-src|unsafe-inline/);
+		expect(CSP).toContain("frame-ancestors 'none'");
+		expect(CSP).not.toMatch(/script-src|unsafe-inline/);
+		// Forms post to the gateway, or follow Access's redirect to the team login page when the session expired.
+		expect(CSP).toContain(`form-action 'self' https://${TEAM};`);
+		expect(contentSecurityPolicy(null)).toContain("form-action 'self';");
 	});
 });
 

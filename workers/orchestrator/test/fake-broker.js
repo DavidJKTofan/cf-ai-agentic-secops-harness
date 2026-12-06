@@ -16,6 +16,17 @@ const RULESET_IDS = {
 };
 const MANAGED_EXECUTE_RULE = "4".repeat(32);
 
+// Thrown like the real broker's BrokerError (same class name), so the error crosses the
+// RPC boundary in the same shape as in production: "BrokerError: [E_CODE] message".
+class BrokerError extends Error {
+	constructor(message) {
+		super(message);
+		this.name = "BrokerError";
+	}
+}
+/** Coded failures ("[E_...] ...") are BrokerErrors; anything else is a plain Error, like a network failure. */
+const fail = (message) => (/^\[E_[A-Z_]+\]/.test(message) ? new BrokerError(message) : new Error(message));
+
 /** zoneId → { scenario, rulesets, calls, readFailures, nextRule } */
 const zones = new Map();
 
@@ -61,10 +72,10 @@ function read(request, body, sourceVersion = null) {
 function maybeFail(z, what) {
 	const failure = z.scenario.fail?.[what];
 	if (failure) {
-		if (typeof failure === "string") throw new Error(failure);
+		if (typeof failure === "string") throw fail(failure);
 		if (failure.times > 0) {
 			failure.times -= 1;
-			throw new Error(failure.message);
+			throw fail(failure.message);
 		}
 	}
 }
@@ -81,12 +92,12 @@ function phaseOf(z, rulesetId) {
 
 function checkChange(z, change) {
 	const phase = phaseOf(z, change.rulesetId);
-	if (!phase) throw new Error(`[E_POLICY] ruleset ${change.rulesetId} is not an entry point`);
+	if (!phase) throw new BrokerError(`[E_POLICY] ruleset ${change.rulesetId} is not an entry point`);
 	const ruleset = z.rulesets[phase];
 	if (String(ruleset.version) !== change.baseVersion) {
-		throw new Error(`[E_DRIFT] ruleset version is ${ruleset.version}, proposal was built on ${change.baseVersion}`);
+		throw new BrokerError(`[E_DRIFT] ruleset version is ${ruleset.version}, proposal was built on ${change.baseVersion}`);
 	}
-	if (change.ruleId && !ruleset.rules.some((r) => r.id === change.ruleId)) throw new Error(`[E_POLICY] rule ${change.ruleId} does not exist`);
+	if (change.ruleId && !ruleset.rules.some((r) => r.id === change.ruleId)) throw new BrokerError(`[E_POLICY] rule ${change.ruleId} does not exist`);
 	return ruleset;
 }
 
@@ -178,7 +189,7 @@ export default class FakeBroker extends WorkerEntrypoint {
 		const z = zone(change.zoneId);
 		z.calls.push({ method: "dryRun", stage: change.stage, proposalId: change.proposalId, ruleId: change.ruleId ?? null, body: change.body });
 		const error = z.scenario.dryRunErrors?.[change.stage];
-		if (error) throw new Error(error);
+		if (error) throw fail(error);
 		checkChange(z, change);
 		return { dryRun: true };
 	}
@@ -187,12 +198,12 @@ export default class FakeBroker extends WorkerEntrypoint {
 		const z = zone(change.zoneId);
 		z.calls.push({ method: "apply", stage: change.stage, proposalId: change.proposalId, ruleId: change.ruleId ?? null, body: change.body });
 		const error = z.scenario.applyErrors?.[change.stage];
-		if (error) throw new Error(error);
+		if (error) throw fail(error);
 		// The real broker verifies the HMAC; the fake checks the binding to this exact request.
 		if (approval?.decision !== "approve" || approval.proposalId !== change.proposalId || approval.stage !== change.stage) {
-			throw new Error("[E_APPROVAL] approval is for another request");
+			throw new BrokerError("[E_APPROVAL] approval is for another request");
 		}
-		if (approval.requestSha256 !== (await digest(change))) throw new Error("[E_APPROVAL] request differs from the approved request");
+		if (approval.requestSha256 !== (await digest(change))) throw new BrokerError("[E_APPROVAL] request differs from the approved request");
 		const ruleset = checkChange(z, change);
 		const body = JSON.parse(change.body);
 		let ruleId = change.ruleId;

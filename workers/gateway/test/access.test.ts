@@ -1,11 +1,13 @@
 // Identity comes from Cloudflare Access only. Tokens are signed with a key generated in
 // the test and verified against the certs endpoint (served by MSW), as in production.
+import { createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
 import { identify, teamHost } from "../src/access.ts";
+import worker from "../src/index.ts";
 import { accessToken } from "./access-keys.ts";
 import { AUD, TEAM } from "./bindings.ts";
-import { fake, request } from "./helpers.ts";
+import { ORIGIN, request } from "./helpers.ts";
 
 const withToken = (token: string) => new Request("https://secops.example.com/cases", { headers: { "Cf-Access-Jwt-Assertion": token } });
 const noCtx = {};
@@ -35,6 +37,28 @@ describe("Access token verification", () => {
 		expect(await identify(withToken("a.b"), env, noCtx)).toEqual({ ok: false, reason: "malformed token" });
 		expect(await identify(withToken(await accessToken(null)), env, noCtx)).toEqual({ ok: false, reason: "the Access token has no email" });
 		expect(await identify(new Request("https://secops.example.com/cases"), env, noCtx)).toEqual({ ok: false, reason: "no Access token" });
+	});
+
+	it("refuses tokens that decode to something other than JSON objects, without throwing", async () => {
+		const valid = await accessToken("bob@example.com");
+		const [header, payload, signature] = valid.split(".") as [string, string, string];
+		const b64url = (text: string) => btoa(text).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+		for (const json of ["null", "42", "[]", '"RS256"']) {
+			expect(await identify(withToken(`${b64url(json)}.${payload}.${signature}`), env, noCtx), `header ${json}`).toEqual({ ok: false, reason: "malformed token" });
+			expect(await identify(withToken(`${header}.${b64url(json)}.${signature}`), env, noCtx), `claims ${json}`).toEqual({ ok: false, reason: "malformed token" });
+		}
+		// A signature whose length is 1 mod 4 is not valid base64url, after a header with a known key ID.
+		expect(await identify(withToken(`${header}.${payload}.A`), env, noCtx)).toEqual({ ok: false, reason: "malformed token" });
+		expect(await identify(withToken(`${header}.${payload}.AAAAA`), env, noCtx)).toEqual({ ok: false, reason: "malformed token" });
+	});
+
+	it("answers a malformed token with 403, not 500", async () => {
+		const valid = await accessToken("bob@example.com");
+		const [header, payload] = valid.split(".") as [string, string];
+		// "bnVsbA" is base64url for "null".
+		for (const token of [`bnVsbA.${payload}.AAAA`, `${header}.${payload}.AAAAA`]) {
+			expect((await request("/cases", { as: null, headers: { "Cf-Access-Jwt-Assertion": token } })).status, token.slice(0, 12)).toBe(403);
+		}
 	});
 
 	it("fails closed when Access is not configured", async () => {
@@ -71,16 +95,29 @@ describe("ctx.access", () => {
 
 describe("the UI requires Access", () => {
 	it("refuses every UI path without a valid token, before calling the orchestrator", async () => {
+		// A CASES binding that records any use, so the check does not depend on the shared fake.
+		const touched: string[] = [];
+		const CASES = new Proxy({} as Fetcher, {
+			get(_target, property) {
+				touched.push(String(property));
+				return () => Promise.reject(new Error("the orchestrator was reached"));
+			},
+		});
 		const caseId = crypto.randomUUID();
-		for (const path of ["/", "/cases", "/cases/new", `/cases/${caseId}`, `/cases/${caseId}/evidence/1/ev-intel`, "/style.css"]) {
-			const response = await request(path, { as: null });
+		const expired = await accessToken("bob@example.com", { claims: { exp: now() - 3600 } });
+		const attempts: [string, Record<string, string>][] = [
+			...["/", "/cases", "/cases/new", `/cases/${caseId}`, `/cases/${caseId}/evidence/1/ev-intel`, "/style.css"].map((p): [string, Record<string, string>] => [p, {}]),
+			[`/cases/${caseId}`, { "Cf-Access-Jwt-Assertion": expired }],
+		];
+		for (const [path, headers] of attempts) {
+			const ctx = createExecutionContext();
+			const req = new Request(`${ORIGIN}${path}`, { headers }) as Request<unknown, IncomingRequestCfProperties>;
+			const response = await worker.fetch(req, { ...env, CASES }, ctx);
+			await waitOnExecutionContext(ctx);
 			expect(response.status, path).toBe(403);
 			expect(await response.text()).toContain("Access required");
 		}
-		const expired = await accessToken("bob@example.com", { claims: { exp: now() - 3600 } });
-		expect((await request(`/cases/${caseId}`, { as: null, headers: { "Cf-Access-Jwt-Assertion": expired } })).status).toBe(403);
-		const reached = (await fake().__calls()).filter((c) => "caseId" in c && c.caseId === caseId);
-		expect(reached).toEqual([]);
+		expect(touched).toEqual([]);
 	});
 
 	it("never writes the Access token to the logs, accepted or refused", async () => {
