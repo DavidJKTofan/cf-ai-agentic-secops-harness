@@ -15,6 +15,8 @@ import {
 	ZERO_WIRE_FEED_URL,
 	zeroWireSlug,
 	type CaseWindow,
+	type ManagedRuleInfo,
+	type ManagedRulesBody,
 	type ReadResult,
 	type RuleMatchesQuery,
 	type RulesetPhase,
@@ -134,6 +136,55 @@ export async function getPhaseEntrypoint(
 	const ruleset = envelope?.result;
 	if (status !== 200 || !envelope?.success || !ruleset) return unavailable(request, reasonFor(status, envelope), now);
 	return ok(request, ruleset, String(ruleset.version), now);
+}
+
+/** Far more rules than any WAF managed ruleset has; the response itself is capped at 4 MiB. */
+const MAX_MANAGED_RULES = 10_000;
+const MANAGED_PHASE: RulesetPhase = "http_request_firewall_managed";
+
+interface LiveManagedRuleset {
+	id?: unknown;
+	name?: unknown;
+	kind?: unknown;
+	phase?: unknown;
+	version?: unknown;
+	rules?: unknown;
+}
+
+function managedRule(value: unknown): ManagedRuleInfo | null {
+	const rule = (typeof value === "object" && value !== null ? value : {}) as { id?: unknown; description?: unknown; categories?: unknown };
+	if (!isRuleId(rule.id)) return null;
+	const categories = Array.isArray(rule.categories) ? rule.categories.filter((c): c is string => typeof c === "string") : [];
+	return {
+		id: rule.id,
+		description: typeof rule.description === "string" ? rule.description.slice(0, 500) : "",
+		categories: categories.slice(0, 30).map((c) => c.slice(0, 100)),
+	};
+}
+
+/**
+ * The rules of one WAF managed ruleset, as the zone sees it. Only managed rulesets of the
+ * managed rules phase are returned, and each rule keeps only its ID, description and
+ * categories: enough to find a rule by name, nothing about how it detects.
+ */
+export async function managedRules(ctx: ReadContext, zoneId: string, rulesetId: string): Promise<ReadResult<ManagedRulesBody>> {
+	assertManagedZone(ctx.settings, zoneId);
+	if (!isRuleId(rulesetId)) throw new BrokerError(BROKER_ERROR_CODES.invalid, "rulesetId must be 32 hex characters");
+	const path = `/zones/${zoneId}/rulesets/${rulesetId}`;
+	const request = `GET ${path}`;
+	const now = ctx.now();
+	if (!ctx.token) return unavailable(request, "CF_READ_TOKEN is not configured", now);
+
+	const { status, envelope } = await cfApi<LiveManagedRuleset>(ctx.token, "GET", path);
+	// The API answers 404 for a ruleset that does not exist and for a managed ruleset the account may not execute.
+	if (status === 404) return unavailable(request, "no such managed ruleset for this zone", now);
+	const ruleset = envelope?.result;
+	if (status !== 200 || !envelope?.success || !ruleset) return unavailable(request, reasonFor(status, envelope), now);
+	if (ruleset.kind !== "managed" || ruleset.phase !== MANAGED_PHASE) return unavailable(request, `not a managed ruleset of ${MANAGED_PHASE}`, now);
+	const rules = (Array.isArray(ruleset.rules) ? ruleset.rules : []).slice(0, MAX_MANAGED_RULES).flatMap((r) => managedRule(r) ?? []);
+	const version = ruleset.version === undefined || ruleset.version === null ? "" : String(ruleset.version).slice(0, 20);
+	const name = typeof ruleset.name === "string" ? ruleset.name.slice(0, 200) : "";
+	return ok(request, { rulesetId, name, version, rules }, version || null, now);
 }
 
 interface GraphqlZones {

@@ -11,10 +11,23 @@ import { runCollector } from "../src/collect/index.ts";
 import { intel } from "../src/collect/intel.ts";
 import { rules } from "../src/collect/rules.ts";
 import { securityEvents } from "../src/collect/security-events.ts";
+import { briefingRules, cvesIn, matchBriefingRules, zeroWireRules, type BriefingRule } from "../src/collect/zero-wire-rules.ts";
 import { summarizeBriefing } from "../src/collect/zero-wire.ts";
 import { getItem, itemKey, listItems, manifestKey, putOnce, readRaw, sealPackage, storeItem, toFacts, type EvidenceDraft } from "../src/evidence-store.ts";
 import { redact, redactString } from "../src/redact.ts";
-import { JA4, PATH, attackEvents, fakeBroker, newZone, openInput, pastWindow } from "./helpers.ts";
+import {
+	CLOUDFLARE_MANAGED_RULESET,
+	JA4,
+	MANAGED_EXECUTE_RULE,
+	MANAGED_RULE,
+	PATH,
+	RULESET_MANAGED,
+	attackEvents,
+	fakeBroker,
+	newZone,
+	openInput,
+	pastWindow,
+} from "./helpers.ts";
 
 const deps = () => ({ db: env.DB, bucket: env.EVIDENCE });
 const JWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhbGljZSJ9.c2lnbmF0dXJlLXNpZ25hdHVyZQ";
@@ -269,5 +282,206 @@ describe("collectors", () => {
 		expect((await collectImpact(broker(env), { zoneId, ruleId: "e".repeat(32), window: open, now: Date.now() })).status).toBe("no_match");
 		await fakeBroker().__configure(zoneId, { matches: [{ count: 5, dimensions: { action: "log" } }] });
 		expect((await collectImpact(broker(env), { zoneId, ruleId: "e".repeat(32), window: pastWindow(1), now: Date.now() })).status).toBe("match");
+	});
+});
+
+describe("Zero Wire rule names to managed rule IDs", () => {
+	const FREE_MANAGED_RULESET = "77454fe2d30c4220b5701f6fdfb893ba";
+	const id = (c: string) => c.repeat(32);
+	const want = (name: string, cves: string[] = [], defaultAction: string | null = "log"): BriefingRule => ({ name, cves, defaultAction });
+	const paid = {
+		rulesetId: CLOUDFLARE_MANAGED_RULESET,
+		name: "Cloudflare Managed Ruleset",
+		version: "93",
+		rules: [
+			{ id: id("a"), description: "PHP-FPM - CVE:CVE-2026-129289", categories: [] },
+			{ id: id("b"), description: "PHP Remote Code Execution Attack (CVE-2026-109618, CVE-2026-109619)", categories: [] },
+			{ id: id("c"), description: "PHP Remote Code Execution Attack (CVE-2026-109618, CVE-2026-109619) #2", categories: [] },
+			// Renamed since the briefing was written; the CVEs still identify it.
+			{ id: id("d"), description: "Ruby - Heap Overflow - Integer Parsing - CVE:CVE-2026-132825", categories: [] },
+			{ id: id("e"), description: "PHP SOAP - CVE:CVE-2026-15353, CVE:CVE-2026-129506", categories: [] },
+		],
+	};
+	const free = { ...paid, rulesetId: FREE_MANAGED_RULESET, name: "Cloudflare Free Managed Ruleset", rules: [{ id: id("f"), description: "PHP-FPM - CVE:CVE-2026-129289", categories: [] }] };
+
+	it("matches by exact description, or by exactly the same CVEs in one rule only", () => {
+		const { matches, unmatched } = matchBriefingRules(
+			[
+				want("PHP-FPM - CVE:CVE-2026-129289", ["CVE-2026-129289"]),
+				want("PHP Remote Code Execution Attack (CVE-2026-109618, CVE-2026-109619) #2", ["CVE-2026-109618", "CVE-2026-109619"], "block"),
+				want("Ruby - Heap Overflow - CVE:CVE-2026-132825", ["cve-2026-132825"]),
+			],
+			[paid, free],
+		);
+		expect(matches).toEqual([
+			{ name: "PHP-FPM - CVE:CVE-2026-129289", managedRulesetId: CLOUDFLARE_MANAGED_RULESET, ruleId: id("a"), matchedBy: "description", defaultAction: "log" },
+			{ name: "PHP-FPM - CVE:CVE-2026-129289", managedRulesetId: FREE_MANAGED_RULESET, ruleId: id("f"), matchedBy: "description", defaultAction: "log" },
+			{
+				name: "PHP Remote Code Execution Attack (CVE-2026-109618, CVE-2026-109619) #2",
+				managedRulesetId: CLOUDFLARE_MANAGED_RULESET,
+				ruleId: id("c"),
+				matchedBy: "description",
+				defaultAction: "block",
+			},
+			{
+				name: "Ruby - Heap Overflow - CVE:CVE-2026-132825",
+				managedRulesetId: CLOUDFLARE_MANAGED_RULESET,
+				ruleId: id("d"),
+				matchedBy: "cves",
+				description: "Ruby - Heap Overflow - Integer Parsing - CVE:CVE-2026-132825",
+				defaultAction: "log",
+			},
+		]);
+		expect(unmatched).toEqual([]);
+	});
+
+	it("gives no ID when several rules share the CVEs, the CVEs only overlap, or there is nothing to match on", () => {
+		const { matches, unmatched } = matchBriefingRules(
+			[
+				// #3 is not in the ruleset, and two rules cover exactly its CVEs.
+				want("PHP Remote Code Execution Attack (CVE-2026-109618, CVE-2026-109619) #3", ["CVE-2026-109618", "CVE-2026-109619"]),
+				// One rule covers this CVE and another: not the same rule.
+				want("PHP SOAP - CVE:CVE-2026-15353", ["CVE-2026-15353"]),
+				want("Ruby - Integer Overflow - GHSA-87fm-7w84-j2px"),
+			],
+			[paid],
+		);
+		expect(matches).toEqual([]);
+		expect(unmatched).toEqual([
+			{
+				name: "PHP Remote Code Execution Attack (CVE-2026-109618, CVE-2026-109619) #3",
+				reason: "2 rules in the Cloudflare Managed Ruleset cover exactly these CVEs, none with this description",
+			},
+			{ name: "PHP SOAP - CVE:CVE-2026-15353", reason: "no rule has this description or covers exactly these CVEs" },
+			{ name: "Ruby - Integer Overflow - GHSA-87fm-7w84-j2px", reason: "no rule has this description, and the briefing gives no CVE for it" },
+		]);
+	});
+
+	it("reads CVEs and briefing rules defensively", () => {
+		expect(cvesIn("A - CVE:cve-2026-0002, CVE:CVE-2026-0001 and CVE-2026-0002")).toEqual(["CVE-2026-0001", "CVE-2026-0002"]);
+		expect(briefingRules([{ name: " X ", cves: ["CVE-2026-0001", 3], defaultAction: null }, { name: "" }, "y", null])).toEqual([
+			{ name: "X", cves: ["CVE-2026-0001"], defaultAction: null },
+		]);
+		expect(briefingRules("nope")).toEqual([]);
+	});
+
+	describe("collector", () => {
+		const ctx = (params: CaseParams): CollectContext => ({ params, packageVersion: 1, broker: broker(env), db: env.DB, now: Date.now() });
+		const zeroWireCase = () =>
+			newCase({ trigger: "zero_wire", ref: "CVE-2026-129289", zeroWire: { cveId: "CVE-2026-129289", briefingUrl: "https://radar.cloudflare.com/zero-wire/php" } });
+
+		async function storeBriefing(params: CaseParams, rules: unknown[]) {
+			const item = { _zero_wire: { slug: "php", cves: ["CVE-2026-129289"], product_mitigations: { waf: { rules } } } };
+			const summary = summarizeBriefing("CVE-2026-129289", "https://radar.cloudflare.com/zero-wire/php", item);
+			await storeItem(deps(), params.caseId, 1, draft({ id: "ev-zero-wire", source: "zero_wire", request: "GET feed", summary, raw: item }));
+		}
+
+		async function storeRules(params: CaseParams) {
+			for (const d of await rules.collect(ctx(params))) await storeItem(deps(), params.caseId, 1, d);
+		}
+
+		const FPM = { name: "PHP-FPM - CVE:CVE-2026-129289", plans: ["paid"], cves: ["CVE-2026-129289"], default_action: "log" };
+
+		it("records the matched rule ID with its ruleset, name and how it matched, reading only deployed rulesets", async () => {
+			const params = await zeroWireCase();
+			await fakeBroker().__configure(params.zoneId, {
+				managedRules: { [CLOUDFLARE_MANAGED_RULESET]: [{ id: MANAGED_RULE, description: FPM.name, categories: ["cve-2026-129289"] }] },
+			});
+			await storeBriefing(params, [FPM, { name: "Ruby - Integer Overflow - GHSA-87fm-7w84-j2px", plans: ["free", "paid"], cves: [] }]);
+			await storeRules(params);
+
+			const [item] = await zeroWireRules.collect(ctx(params));
+			expect(item).toMatchObject({
+				id: "ev-zero-wire-rules",
+				source: "rulesets_api",
+				status: "match",
+				request: `GET /zones/${params.zoneId}/rulesets/${CLOUDFLARE_MANAGED_RULESET}`,
+				sourceVersion: `${CLOUDFLARE_MANAGED_RULESET}@88`,
+			});
+			expect(item!.summary).toEqual({
+				briefingRules: 2,
+				rulesets: [{ managedRulesetId: CLOUDFLARE_MANAGED_RULESET, name: "Cloudflare Managed Ruleset", version: "88", ruleCount: 1 }],
+				matches: [
+					{ name: FPM.name, managedRulesetId: CLOUDFLARE_MANAGED_RULESET, ruleId: MANAGED_RULE, matchedBy: "description", defaultAction: "log", overriddenOnZone: false },
+				],
+				unmatched: [{ name: "Ruby - Integer Overflow - GHSA-87fm-7w84-j2px", reason: "no rule has this description, and the briefing gives no CVE for it" }],
+			});
+			// The zone runs only the Cloudflare Managed Ruleset, so the Free Managed Ruleset is never read.
+			const reads = (await fakeBroker().__calls(params.zoneId)).filter((c) => c.method === "managedRules");
+			expect(reads).toEqual([{ method: "managedRules", rulesetId: CLOUDFLARE_MANAGED_RULESET }]);
+		});
+
+		it("flags a matched rule the zone already overrides", async () => {
+			const params = await zeroWireCase();
+			await fakeBroker().__configure(params.zoneId, {
+				managedRules: { [CLOUDFLARE_MANAGED_RULESET]: [{ id: MANAGED_RULE, description: FPM.name, categories: [] }] },
+				rulesets: {
+					http_request_firewall_managed: {
+						id: RULESET_MANAGED,
+						version: "7",
+						rules: [
+							{
+								id: MANAGED_EXECUTE_RULE,
+								description: "Cloudflare Managed Ruleset",
+								action: "execute",
+								enabled: true,
+								expression: "true",
+								action_parameters: { id: CLOUDFLARE_MANAGED_RULESET, overrides: { rules: [{ id: MANAGED_RULE, action: "block" }] } },
+							},
+						],
+					},
+				},
+			});
+			await storeBriefing(params, [FPM]);
+			await storeRules(params);
+			const [item] = await zeroWireRules.collect(ctx(params));
+			expect((item!.summary.matches as Array<{ overriddenOnZone: boolean }>)[0]!.overriddenOnZone).toBe(true);
+		});
+
+		it("records no_match when the zone deploys neither ruleset the feed refers to, without reading any", async () => {
+			const params = await zeroWireCase();
+			await fakeBroker().__configure(params.zoneId, {
+				rulesets: {
+					http_request_firewall_managed: {
+						id: RULESET_MANAGED,
+						version: "7",
+						rules: [{ id: MANAGED_EXECUTE_RULE, action: "execute", enabled: true, expression: "true", action_parameters: { id: "4814384a9e5d4991b9815dcfc25d2f1f" } }],
+					},
+				},
+			});
+			await storeBriefing(params, [FPM]);
+			await storeRules(params);
+			const [item] = await zeroWireRules.collect(ctx(params));
+			expect(item).toMatchObject({ status: "no_match", summary: { briefingRules: 1, rulesets: [], matches: [] } });
+			expect((await fakeBroker().__calls(params.zoneId)).some((c) => c.method === "managedRules")).toBe(false);
+		});
+
+		it("records not_checked, with the reason, when there is nothing to match or a ruleset could not be read", async () => {
+			const params = await zeroWireCase();
+			expect((await zeroWireRules.collect(ctx(params)))[0]).toMatchObject({ status: "not_checked", reason: "the briefing was not read" });
+
+			await storeBriefing(params, []);
+			expect((await zeroWireRules.collect(ctx(params)))[0]).toMatchObject({ status: "not_checked", reason: "the briefing names no WAF managed rules" });
+
+			const other = await zeroWireCase();
+			await storeBriefing(other, [FPM]);
+			expect((await zeroWireRules.collect(ctx(other)))[0]).toMatchObject({ status: "not_checked", reason: "the zone's managed rules were not read" });
+
+			await fakeBroker().__configure(other.zoneId, { managedRules: { [CLOUDFLARE_MANAGED_RULESET]: "unavailable" } });
+			await storeRules(other);
+			const [item] = await zeroWireRules.collect(ctx(other));
+			expect(item).toMatchObject({ status: "not_checked", reason: `${CLOUDFLARE_MANAGED_RULESET}: not entitled (fake)` });
+			expect(item!.summary).toMatchObject({ matches: [], notChecked: [{ managedRulesetId: CLOUDFLARE_MANAGED_RULESET, reason: "not entitled (fake)" }] });
+		});
+
+		it("records the item as not_checked when the broker refuses, and retries rate limits", async () => {
+			const params = await zeroWireCase();
+			await storeBriefing(params, [FPM]);
+			await storeRules(params);
+			await fakeBroker().__configure(params.zoneId, { fail: { managedRules: "[E_RETRYABLE] Cloudflare API returned 429" } });
+			await expect(runCollector(zeroWireRules, ctx(params), { current: 1, max: 4 })).rejects.toThrow(/E_RETRYABLE/);
+			const [last] = await runCollector(zeroWireRules, ctx(params), { current: 4, max: 4 });
+			expect(last).toMatchObject({ id: "ev-zero-wire-rules", status: "not_checked", reason: expect.stringContaining("E_RETRYABLE") });
+		});
 	});
 });

@@ -7,6 +7,7 @@ import {
 	log,
 	type Approval,
 	type BrokerRpc,
+	type ManagedRulesBody,
 	type ReadResult,
 	type ZeroWireFeedItem,
 	type RuleChange,
@@ -68,6 +69,10 @@ export default class CfApi extends WorkerEntrypoint<Env> implements BrokerRpc {
 
 	getPhaseEntrypoint(zoneId: string, phase: RulesetPhase): Promise<ReadResult> {
 		return this.audited("getPhaseEntrypoint", { zoneId, phase }, () => read.getPhaseEntrypoint(this.readContext(), zoneId, phase));
+	}
+
+	managedRules(zoneId: string, rulesetId: string): Promise<ReadResult<ManagedRulesBody>> {
+		return this.audited("managedRules", { zoneId, rulesetId }, () => read.managedRules(this.readContext(), zoneId, rulesetId));
 	}
 
 	securityEvents(query: SecurityEventsQuery): Promise<ReadResult<SecurityEventsBody>> {
