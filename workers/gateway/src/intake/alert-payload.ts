@@ -42,6 +42,10 @@ export function parseAlert(payload: unknown, opts: AlertOptions): ParsedAlert {
 	const p = payload as NotificationPayload;
 	// Some alerts send a second event when the condition clears. Only the start opens a case.
 	if (typeof p.alert_event === "string" && /END/i.test(p.alert_event)) return ignore("alert ended");
+	// Cloudflare's own test sends carry no real event: opening a case would run the
+	// whole investigation on nothing.
+	const test = testMessageKind(p);
+	if (test) return ignore(test);
 
 	const trigger = triggerOf(opts.triggerParam);
 	if (!trigger) return ignore("unknown trigger in the webhook URL");
@@ -72,6 +76,21 @@ export function parseAlert(payload: unknown, opts: AlertOptions): ParsedAlert {
 			},
 		},
 	};
+}
+
+/** Text of the message a webhook destination's "Save and Test" sends. */
+const DESTINATION_TEST_TEXT = /^Hello World! This is a test message sent from https:\/\/cloudflare\.com\b/;
+/** Placeholder zone name in the sample data of a policy test. Not a valid hostname (no TLD), so no real zone has it. */
+const SAMPLE_ZONE_NAME = "zone-name";
+
+/** Why a payload is one of Cloudflare's test sends, or null for a real alert. */
+export function testMessageKind(p: NotificationPayload): string | null {
+	if (typeof p.text === "string" && DESTINATION_TEST_TEXT.test(p.text.trim())) return "Cloudflare test message (webhook destination test)";
+	const data = p.data;
+	if (typeof data === "object" && data !== null && (data as Record<string, unknown>).zone_name === SAMPLE_ZONE_NAME) {
+		return "Cloudflare test notification (policy test with sample data)";
+	}
+	return null;
 }
 
 /** The alert's `data` object as indented JSON for people to read, capped; null when there is none. */

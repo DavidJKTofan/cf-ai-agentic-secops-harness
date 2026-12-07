@@ -113,6 +113,44 @@ describe("webhook intake", () => {
 		expect(again).toEqual({ caseId: result.caseId, created: false });
 	});
 
+	it("ignores Cloudflare's test messages with 202, and opens no case for them", async () => {
+		const zoneId = newZone();
+		const query = `?zone=${zoneId}`;
+		// "Save and Test" on a webhook destination: no policy, no data.
+		const destinationTest = { text: "Hello World! This is a test message sent from https://cloudflare.com. If you can see this, your webhook is configured correctly.", name: "SecOps webhook" };
+		// A policy test (dashboard "Test" or POST .../policies/{id}/test), as delivered on 2026-12-07.
+		const policyTest = {
+			name: "SecOps webhook",
+			text: "A spike in security events has been detected for zone-name on account-name for service 1234 at 2022-10-27T06:00:22Z UTC.\nNumber of events that triggered the alert: 44.",
+			data: { account_name: "account-name", zone_name: "zone-name", zone_tag: "zYxW9876vUtS5432zYxW9876vUtS5432", events_count: "44", services: "1234", severity: "INFO" },
+			ts: Math.floor(Date.now() / 1000),
+			policy_id: "a522a1ad-945f-4273-9210-d9bd632012ec",
+			policy_name: "SecOps · Advanced Security Events",
+			alert_type: "clickhouse_alert_fw_ent_anomaly",
+		};
+		for (const [payload, reason] of [
+			[destinationTest, "Cloudflare test message (webhook destination test)"],
+			[policyTest, "Cloudflare test notification (policy test with sample data)"],
+		] as const) {
+			const response = await post(JSON.stringify(payload), { query });
+			expect(response.status).toBe(202);
+			expect(await response.json()).toEqual({ ignored: reason });
+		}
+		expect(await openCalls(zoneId)).toHaveLength(0);
+	});
+
+	it("still opens cases for real alerts that only look a little like test messages", async () => {
+		const opts = { zoneParam: null, triggerParam: null, now: Date.now() };
+		const zoneId = newZone();
+		for (const overrides of [
+			{ text: "Spike after the Hello World! This is a test message sent from https://cloudflare.com campaign" },
+			{ data: { zone_tag: zoneId, zone_name: "zone-name.example.com" } },
+			{ data: { zone_tag: zoneId, account_name: "account-name" } },
+		]) {
+			expect(parseAlert(securityEventsAlert(zoneId, overrides), opts).kind).toBe("open");
+		}
+	});
+
 	it("ignores the end of an alert and payloads without a zone, with 202 so Notifications does not retry", async () => {
 		const zoneId = newZone();
 		const ended = await post(JSON.stringify(securityEventsAlert(zoneId, { alert_event: "ALERT_STATE_EVENT_END" })));
