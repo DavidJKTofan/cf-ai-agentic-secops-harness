@@ -50,6 +50,8 @@ export default defineConfig({
 			SCHEDULED_ZONES: bindings.text(setting("SECOPS_SCHEDULED_ZONES", "")),
 			// Comma-separated emails allowed to approve or reject. Empty: anyone Access lets in.
 			APPROVERS: bindings.text(setting("SECOPS_APPROVERS", "")),
+			// Comma-separated emails allowed to delete cases and their evidence. Empty: nobody.
+			ADMINS: bindings.text(setting("SECOPS_ADMINS", "")),
 			// Display only: the account ID, so dashboard links open the right account directly.
 			// Empty: links use the dashboard's account picker. The broker reads the same variable.
 			ACCOUNT_ID: bindings.text(setting("SECOPS_ACCOUNT_ID", "")),

@@ -10,6 +10,7 @@ import { handleZeroWire } from "./intake/zero-wire.ts";
 import { withSecurityHeaders } from "./security-headers.ts";
 import { handleDecide } from "./ui/approvals.ts";
 import { caseDetail, caseRefreshSeconds, evidenceDetail } from "./ui/case-detail.ts";
+import { handleDelete, isAdmin } from "./ui/delete.ts";
 import { casesList, DEFAULT_PAGE_SIZE, PAGE_SIZES } from "./ui/cases.ts";
 import { glossaryPage } from "./ui/glossary.ts";
 import { errorPage, page, STYLE_VERSION, STYLESHEET } from "./ui/layout.ts";
@@ -50,7 +51,9 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
 		const query = normalizeCaseListQuery(raw);
 		const limit = (PAGE_SIZES as readonly number[]).includes(query.limit ?? 0) ? query.limit! : DEFAULT_PAGE_SIZE;
 		const list = await cases(env).listCases({ ...query, limit });
-		const view = casesList({ page: list, query: { ...query, limit }, paused: searchParams.get("live") === "0" });
+		const deleted = searchParams.get("deleted");
+		const notice = deleted && /^[0-9a-f]{8}$/.test(deleted) ? { kind: "good" as const, message: `Case ${deleted} and everything stored for it were deleted.` } : undefined;
+		const view = casesList({ page: list, query: { ...query, limit }, paused: searchParams.get("live") === "0", ...(notice ? { notice } : {}) });
 		return page("Cases", view.content, { email, nav: "cases", refreshSeconds: view.refreshSeconds });
 	}
 	if (pathname === "/cases/new") return onlyMethods(request, ["GET", "POST"]) ?? handleZeroWire(request, env, identity);
@@ -67,13 +70,14 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
 				decided === "approve" || decided === "reject"
 					? { kind: "good" as const, message: `Your decision (${decided}) was recorded. The case continues in the background; reload to follow it.` }
 					: undefined;
-			return page(`Case ${caseId.slice(0, 8)}`, caseDetail(view, { email, notice, links: linkContext(env) }), {
+			return page(`Case ${caseId.slice(0, 8)}`, caseDetail(view, { email, notice, links: linkContext(env), canDelete: isAdmin(env, email) }), {
 				email,
 				nav: "cases",
 				refreshSeconds: caseRefreshSeconds(view),
 			});
 		}
 		if (action === "decide" && version === undefined) return onlyMethods(request, ["POST"]) ?? handleDecide(request, env, caseId, identity);
+		if (action === "delete" && version === undefined) return onlyMethods(request, ["GET", "POST"]) ?? handleDelete(request, env, caseId, identity);
 		if (action === "evidence" && evidenceId !== undefined && /^[1-9]\d{0,2}$/.test(version ?? "") && EVIDENCE_ID.test(evidenceId)) {
 			const blocked = onlyMethods(request, ["GET"]);
 			if (blocked) return blocked;

@@ -4,7 +4,8 @@
 //
 // Tests seed case views with __seed(view, raws), read every call with __calls(), make a
 // call fail with __fail(key, message) (key: a zone ID for openCase, a case ID otherwise,
-// "openExpiryCases" or "reconcileOpenCases"), and set what decide() returns with __decideResult(caseId, result).
+// "openExpiryCases", "reconcileOpenCases" or "purgeOldCases"), set what decide() returns with
+// __decideResult(caseId, result), and what deleteCase() returns with __deleteResult(caseId, result).
 import { WorkerEntrypoint } from "cloudflare:workers";
 
 /** caseId → CaseView */
@@ -17,6 +18,8 @@ const calls = [];
 const failures = new Map();
 /** caseId → DecideResult */
 const decideResults = new Map();
+/** caseId → DeleteCaseResult */
+const deleteResults = new Map();
 
 function failOnce(key) {
 	const message = failures.get(key);
@@ -149,6 +152,40 @@ export default class FakeCases extends WorkerEntrypoint {
 		return { closed: [] };
 	}
 
+	async previewDeletion(caseId) {
+		calls.push({ method: "previewDeletion", caseId });
+		const v = cases.get(caseId);
+		if (!v) return null;
+		const counts = {
+			evidenceItems: v.evidence.length,
+			evidencePackages: new Set(v.evidence.map((e) => e.packageVersion)).size,
+			analyses: v.analyses.length,
+			proposals: v.proposals.length,
+			approvals: v.approvals.length,
+			auditEvents: v.audit.length,
+		};
+		const blocked = deleteResults.get(caseId);
+		if (v.status !== "closed") return { caseId, deletable: false, reason: `Only closed cases can be deleted; this case is ${v.status}.`, counts };
+		if (blocked && !blocked.deleted) return { caseId, deletable: false, reason: blocked.reason, counts };
+		return { caseId, deletable: true, counts };
+	}
+
+	async deleteCase(caseId, actor) {
+		calls.push({ method: "deleteCase", caseId, actor });
+		failOnce(caseId);
+		const result = deleteResults.get(caseId);
+		if (result) return result;
+		if (!cases.has(caseId)) return { deleted: false, reason: "No such case." };
+		cases.delete(caseId);
+		return { deleted: true, objects: 0 };
+	}
+
+	async purgeOldCases() {
+		calls.push({ method: "purgeOldCases" });
+		failOnce("purgeOldCases");
+		return { deleted: [], skipped: 0 };
+	}
+
 	// ── Test controls ──
 	async __seed(view, evidenceRaws = {}) {
 		cases.set(view.id, view);
@@ -165,5 +202,9 @@ export default class FakeCases extends WorkerEntrypoint {
 
 	async __decideResult(caseId, result) {
 		decideResults.set(caseId, result);
+	}
+
+	async __deleteResult(caseId, result) {
+		deleteResults.set(caseId, result);
 	}
 }

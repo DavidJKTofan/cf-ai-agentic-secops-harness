@@ -228,7 +228,7 @@ cases/<caseId>/v<version>/analyses/<specialist>.json   raw model output
 cases/<caseId>/v<version>/manifest.json                written last, when the package is sealed
 ```
 
-Nothing is deleted automatically: evidence and the audit trail are what an approval was based on. See Retention in the README.
+Nothing is deleted automatically unless you set `SECOPS_RETENTION_DAYS`: evidence and the audit trail are what an approval was based on. Admins listed in `SECOPS_ADMINS` can delete a closed case from its page, and with `SECOPS_RETENTION_DAYS` set the daily upkeep deletes closed cases older than that. [`retention.ts`](workers/orchestrator/src/retention.ts) does both the same way: it deletes the case's R2 objects (everything under `cases/<caseId>/`), then all of its D1 rows in one batch, which D1 runs as a transaction, together with one `audit_events` row (`deleted:<caseId>`, no `case_id`) that records the case ID, zone, trigger, outcome, dates, who deleted it and the counts. A case is kept while a Log rule it applied is still live, while an open expiry case is rolling back one of its rules, or while it holds the only applied rollback of a rule another existing case created; otherwise the daily expiry check would lose track of a rule on a zone. See Retention in the README.
 
 ## Project layout and code tour
 
@@ -245,11 +245,13 @@ workers/gateway/src/
   intake/webhook.ts     the Notifications webhook, alert-payload.ts parses it
   intake/zero-wire.ts   the analyst form
   intake/schedule.ts    the weekly and daily Cron Triggers
-  ui/                   server-rendered HTML, no JavaScript; approvals.ts signs decisions,
+  ui/                   server-rendered HTML, no JavaScript; approvals.ts signs decisions, delete.ts deletes cases,
                         cases.ts (search, filters, paging), case-detail.ts (outcome, next steps, live
                         progress), links.ts (dashboard and docs links), glossary.ts
 workers/orchestrator/src/
-  index.ts              Cases RPC: openCase, getCase, listCases, getEvidence, decide, openExpiryCases, reconcileOpenCases
+  index.ts              Cases RPC: openCase, getCase, listCases, getEvidence, decide, openExpiryCases, reconcileOpenCases,
+                        previewDeletion, deleteCase, purgeOldCases
+  retention.ts          deleting a case and its evidence, the checks that keep one, the retention purge
   workflow.ts           SecOpsCase: the order of stages, nothing else
   case-steps.ts         the bodies of the proposal and change steps
   collect/              one file per evidence source

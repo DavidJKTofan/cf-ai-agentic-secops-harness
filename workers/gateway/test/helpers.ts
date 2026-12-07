@@ -13,19 +13,28 @@ export type FakeCall =
 	| { method: "listCases"; options: CaseListQuery }
 	| { method: "getEvidence"; caseId: string; packageVersion: number; evidenceId: string }
 	| { method: "decide"; caseId: string; approval: Approval; note?: string }
-	| { method: "openExpiryCases" };
+	| { method: "openExpiryCases" }
+	| { method: "reconcileOpenCases" }
+	| { method: "previewDeletion"; caseId: string }
+	| { method: "deleteCase"; caseId: string; actor: string }
+	| { method: "purgeOldCases" };
 
 interface FakeOrchestrator {
 	__seed(view: CaseView, raws?: Record<string, string>): Promise<void>;
 	__calls(): Promise<FakeCall[]>;
 	__fail(key: string, message: string): Promise<void>;
 	__decideResult(caseId: string, result: { accepted: boolean; reason?: string }): Promise<void>;
+	__deleteResult(caseId: string, result: { deleted: boolean; reason?: string }): Promise<void>;
 }
 
 export const fake = () => env.CASES as unknown as FakeOrchestrator;
 
 export async function decideCalls(caseId: string) {
 	return (await fake().__calls()).filter((c): c is Extract<FakeCall, { method: "decide" }> => c.method === "decide" && c.caseId === caseId);
+}
+
+export async function deleteCalls(caseId: string) {
+	return (await fake().__calls()).filter((c): c is Extract<FakeCall, { method: "deleteCase" }> => c.method === "deleteCase" && c.caseId === caseId);
 }
 
 export async function openCalls(zoneId: string) {

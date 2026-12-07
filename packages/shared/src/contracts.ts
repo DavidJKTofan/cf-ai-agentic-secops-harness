@@ -176,6 +176,39 @@ export interface OpenCaseResult {
 	capped?: boolean;
 }
 
+/** What deleting a case removes from D1; its stored evidence objects in R2 go with it. */
+export interface CaseDataCounts {
+	evidenceItems: number;
+	evidencePackages: number;
+	analyses: number;
+	proposals: number;
+	approvals: number;
+	auditEvents: number;
+}
+
+export interface DeletionPreview {
+	caseId: string;
+	/** False when a rule the case tracks is still live, or another case depends on it. */
+	deletable: boolean;
+	reason?: string;
+	counts: CaseDataCounts;
+}
+
+export interface DeleteCaseResult {
+	deleted: boolean;
+	reason?: string;
+	counts?: CaseDataCounts;
+	/** Evidence objects removed from R2. */
+	objects?: number;
+}
+
+export interface PurgeResult {
+	/** Case IDs deleted because they were closed longer ago than the retention setting. */
+	deleted: string[];
+	/** Old enough cases kept because a live rule or another case still depends on them. */
+	skipped: number;
+}
+
 /** secops-orchestrator: cases and the Workflow behind them. */
 export interface CasesRpc {
 	/**
@@ -195,6 +228,15 @@ export interface CasesRpc {
 	openExpiryCases(): Promise<{ opened: string[] }>;
 	/** Closes open cases whose Workflow instance ended or no longer exists. */
 	reconcileOpenCases(): Promise<{ closed: string[] }>;
+	/** What deleting the case would remove, and whether it may be deleted now. */
+	previewDeletion(caseId: string): Promise<DeletionPreview | null>;
+	/**
+	 * Deletes a closed case and everything stored for it (D1 rows, R2 evidence), leaving one
+	 * audit row that records the deletion. `actor` is the Access identity of the admin.
+	 */
+	deleteCase(caseId: string, actor: string): Promise<DeleteCaseResult>;
+	/** Deletes closed cases older than the retention setting; does nothing when it is off. */
+	purgeOldCases(): Promise<PurgeResult>;
 }
 
 export const CASES_METHODS = [
@@ -205,4 +247,7 @@ export const CASES_METHODS = [
 	"decide",
 	"openExpiryCases",
 	"reconcileOpenCases",
+	"previewDeletion",
+	"deleteCase",
+	"purgeOldCases",
 ] as const satisfies ReadonlyArray<keyof CasesRpc>;

@@ -204,6 +204,8 @@ a.ext.inline { white-space: normal; overflow-wrap: anywhere; }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
 .btn.primary:hover { filter: brightness(1.05); background: var(--accent); }
 .btn[aria-disabled="true"] { opacity: .5; pointer-events: none; }
+.btn.danger { color: var(--bad); border-color: var(--bad); }
+.btn.danger:hover { background: var(--bad-bg); }
 .actions { display: flex; flex-wrap: wrap; gap: .5rem; }
 
 /* Tables */
@@ -244,7 +246,10 @@ input, select, textarea, button { font: inherit; color: inherit; }
 input, select, textarea { padding: .5rem .65rem; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); min-width: 0; width: 100%; }
 textarea { resize: vertical; }
 button { cursor: pointer; padding: .5rem .9rem; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); font-weight: 550; }
-button[type="submit"]:not([value="reject"]) { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+button[type="submit"]:not([value="reject"]):not(.danger) { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+button.danger { background: var(--bad); border-color: var(--bad); color: #fff; }
+button.danger:hover { filter: brightness(1.08); }
+form.delete input[name="confirm"] { width: 16ch; justify-self: start; font-family: var(--mono); }
 button:disabled { opacity: .5; cursor: not-allowed; }
 form.stack { display: grid; gap: .9rem; max-width: 42rem; }
 form.decide { display: flex; flex-wrap: wrap; gap: .5rem; align-items: end; margin-top: 1rem; }
@@ -320,7 +325,7 @@ dl.glossary dt:target, dl.glossary dt:target + dd { background: var(--warn-bg); 
 @media (min-width: 2200px) { html { font-size: 112.5%; } :root { --maxw: 110rem; } }
 @media (min-width: 3000px) { html { font-size: 137.5%; } :root { --maxw: 120rem; } }
 @media print {
-	header.top, .nav-menu, .foot, form.filters, .quick, .pager, form.decide { display: none !important; }
+	header.top, .nav-menu, .foot, form.filters, .quick, .pager, form.decide, form.delete, .btn.danger { display: none !important; }
 	body { background: #fff; color: #000; }
 	details.fold > :not(summary) { display: block; }
 	.card, .table-wrap { box-shadow: none; }
