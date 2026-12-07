@@ -15,6 +15,9 @@ import {
 	type CaseView,
 	type CasesRpc,
 	type DecideResult,
+	type DeleteCaseResult,
+	type DeletionPreview,
+	type PurgeResult,
 	type EvidenceView,
 	type CaseTrigger,
 	type OpenCaseInput,
@@ -41,6 +44,8 @@ import {
 } from "./cases.ts";
 import { getItem, readRaw } from "./evidence-store.ts";
 import { casePlan } from "./plan.ts";
+import { caseCounts, deleteCaseData, deletionBlocker, purgeOldCases } from "./retention.ts";
+import { parseRetentionDays } from "./settings.ts";
 
 export { SecOpsCase } from "./workflow.ts";
 
@@ -227,5 +232,27 @@ export default class Cases extends WorkerEntrypoint<Env> implements CasesRpc {
 			}
 		}
 		return { opened };
+	}
+
+	async previewDeletion(caseId: string): Promise<DeletionPreview | null> {
+		if (!isUuid(caseId) || !(await getCaseRow(this.env.DB, caseId))) return null;
+		const [blocker, counts] = await Promise.all([deletionBlocker(this.env.DB, caseId), caseCounts(this.env.DB, caseId)]);
+		return { caseId, deletable: blocker === null, ...(blocker ? { reason: blocker } : {}), counts };
+	}
+
+	async deleteCase(caseId: string, actor: string): Promise<DeleteCaseResult> {
+		if (!isUuid(caseId)) return { deleted: false, reason: "invalid case ID" };
+		if (typeof actor !== "string" || actor.length === 0 || actor.length > 200) return { deleted: false, reason: "invalid actor" };
+		const result = await deleteCaseData(this.env.DB, this.env.EVIDENCE, caseId, actor, Date.now());
+		if (result.deleted) log.info("case deleted", { caseId, actor, objects: result.objects });
+		else log.warn("case not deleted", { caseId, actor, reason: result.reason });
+		return result;
+	}
+
+	async purgeOldCases(): Promise<PurgeResult> {
+		const days = parseRetentionDays(this.env.RETENTION_DAYS);
+		const result = await purgeOldCases(this.env.DB, this.env.EVIDENCE, days, Date.now());
+		if (days !== null) log.info("retention purge", { days, deleted: result.deleted.length, skipped: result.skipped });
+		return result;
 	}
 }

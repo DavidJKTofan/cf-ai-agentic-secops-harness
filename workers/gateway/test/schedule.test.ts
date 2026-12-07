@@ -58,11 +58,12 @@ describe("weekly review", () => {
 });
 
 describe("daily upkeep", () => {
-	it("checks for expired rules and stale cases, and opens no reviews", async () => {
-		const [expiryBefore, reconcileBefore] = [await expiryCalls(), await callCount("reconcileOpenCases")];
+	it("checks for expired rules and stale cases, purges old cases, and opens no reviews", async () => {
+		const [expiryBefore, reconcileBefore, purgeBefore] = [await expiryCalls(), await callCount("reconcileOpenCases"), await callCount("purgeOldCases")];
 		await run(DAILY_UPKEEP_CRON, Date.UTC(2031, 3, 1, 5));
 		expect(await expiryCalls()).toBe(expiryBefore + 1);
 		expect(await callCount("reconcileOpenCases")).toBe(reconcileBefore + 1);
+		expect(await callCount("purgeOldCases")).toBe(purgeBefore + 1);
 		for (const zoneId of SCHEDULED) expect((await openCalls(zoneId)).filter((c) => c.input.ref === "schedule:2031-W14")).toEqual([]);
 	});
 
@@ -70,6 +71,14 @@ describe("daily upkeep", () => {
 		const reconcileBefore = await callCount("reconcileOpenCases");
 		await fake().__fail("openExpiryCases", "D1 unavailable");
 		await expect(run(DAILY_UPKEEP_CRON, Date.UTC(2031, 3, 2, 5))).rejects.toThrow(/1 failure\(s\): expiry check: D1 unavailable/);
+		expect(await callCount("reconcileOpenCases")).toBe(reconcileBefore + 1);
+	});
+
+	it("runs the other checks when the retention purge fails, then fails the invocation", async () => {
+		const [expiryBefore, reconcileBefore] = [await expiryCalls(), await callCount("reconcileOpenCases")];
+		await fake().__fail("purgeOldCases", "RETENTION_DAYS must be empty, 0 (off), or a whole number of days between 1 and 3650");
+		await expect(run(DAILY_UPKEEP_CRON, Date.UTC(2031, 3, 3, 5))).rejects.toThrow(/1 failure\(s\): retention purge: RETENTION_DAYS must be/);
+		expect(await expiryCalls()).toBe(expiryBefore + 1);
 		expect(await callCount("reconcileOpenCases")).toBe(reconcileBefore + 1);
 	});
 });

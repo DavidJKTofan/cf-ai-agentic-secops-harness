@@ -17,6 +17,8 @@ export interface DetailOptions {
 	notice?: { kind: "good" | "bad"; message: string };
 	links?: LinkContext;
 	now?: number;
+	/** The viewer is an admin (SECOPS_ADMINS): closed cases offer a Delete link. */
+	canDelete?: boolean;
 }
 
 /** How often a case page reloads: quickly while the Workflow works, slowly while a rule is observed in Log. */
@@ -40,6 +42,7 @@ export function caseDetail(view: CaseView, opts: DetailOptions): SafeHtml {
 <div class="actions">
 ${view.workflowInstanceId ? ext(workflowInstanceUrl(ctx, view.workflowInstanceId), "View Workflow in dashboard", "btn") : ext(workflowUrl(ctx), "Workflows in dashboard", "btn")}
 ${ext(dashZone("security/analytics"), "Security Analytics", "btn")}
+${opts.canDelete && view.status === "closed" ? html`<a class="btn danger" href="${path("cases", view.id, "delete")}">Delete case</a>` : ""}
 </div>
 </div>
 ${opts.notice ? html`<div class="banner ${opts.notice.kind}">${opts.notice.message}</div>` : ""}

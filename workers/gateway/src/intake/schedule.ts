@@ -1,6 +1,7 @@
 // The Cron Triggers. Weekly: one review case per zone in SCHEDULED_ZONES over the last
-// 7 days. Daily: a rollback case for every applied harness rule past its expiry, and
-// open cases whose Workflow ended without closing them are closed.
+// 7 days. Daily: a rollback case for every applied harness rule past its expiry, open
+// cases whose Workflow ended without closing them are closed, and, when
+// SECOPS_RETENTION_DAYS is set, closed cases older than that are deleted.
 import { errorMessage, log, parseZoneList, type OpenCaseInput } from "@secops/shared";
 import { cases } from "../cases-client.ts";
 
@@ -35,6 +36,7 @@ export interface ScheduleResult {
 	opened: string[];
 	expiryCases: string[];
 	reconciled: string[];
+	purged: string[];
 	failures: string[];
 }
 
@@ -48,15 +50,17 @@ async function reviews(rpc: ReturnType<typeof cases>, env: Env, scheduledTime: n
 }
 
 async function upkeep(rpc: ReturnType<typeof cases>, result: ScheduleResult): Promise<void> {
-	const [expiry, reconcile] = await Promise.allSettled([rpc.openExpiryCases(), rpc.reconcileOpenCases()]);
+	const [expiry, reconcile, purge] = await Promise.allSettled([rpc.openExpiryCases(), rpc.reconcileOpenCases(), rpc.purgeOldCases()]);
 	if (expiry.status === "fulfilled") result.expiryCases = expiry.value.opened;
 	else result.failures.push(`expiry check: ${errorMessage(expiry.reason)}`);
 	if (reconcile.status === "fulfilled") result.reconciled = reconcile.value.closed;
 	else result.failures.push(`stale case check: ${errorMessage(reconcile.reason)}`);
+	if (purge.status === "fulfilled") result.purged = purge.value.deleted;
+	else result.failures.push(`retention purge: ${errorMessage(purge.reason)}`);
 }
 
 export async function runSchedule(controller: Pick<ScheduledController, "cron" | "scheduledTime">, env: Env): Promise<ScheduleResult> {
-	const result: ScheduleResult = { opened: [], expiryCases: [], reconciled: [], failures: [] };
+	const result: ScheduleResult = { opened: [], expiryCases: [], reconciled: [], purged: [], failures: [] };
 	const rpc = cases(env);
 	if (controller.cron === WEEKLY_REVIEW_CRON) await reviews(rpc, env, controller.scheduledTime, result);
 	else if (controller.cron === DAILY_UPKEEP_CRON) await upkeep(rpc, result);
@@ -70,6 +74,7 @@ export async function runSchedule(controller: Pick<ScheduledController, "cron" |
 		opened: result.opened.length,
 		expiryCases: result.expiryCases.length,
 		reconciled: result.reconciled.length,
+		purged: result.purged.length,
 		failures: result.failures,
 	});
 	return result;

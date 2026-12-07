@@ -140,6 +140,11 @@ describe("safe defaults (a fresh clone changes nothing)", () => {
 		expect(configs.gateway.access).toBeUndefined();
 	});
 
+	it("deletes nothing automatically, and lets nobody delete cases from the UI", () => {
+		expect(text(configs.orchestrator, "RETENTION_DAYS")).toBe("");
+		expect(text(configs.gateway, "ADMINS")).toBe("");
+	});
+
 	it("will not deploy with the local development identity set", () => {
 		let failure: { status: number; stderr: string } | null = null;
 		try {

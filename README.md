@@ -74,6 +74,7 @@ A fresh deploy changes nothing:
 - **Broker:** `BROKER_MODE=read_only` and no managed zones, so every read is refused and collectors record `not_checked`.
 - **Orchestrator:** proposals are off (`report_only`), no templates are allowed, and four-eyes is on.
 - **Gateway:** it has no hostname, and with no Access audience configured every UI request is refused. No zones are scheduled.
+- **Retention:** nothing is deleted automatically, and nobody can delete cases from the UI until you list admins.
 
 ## Repository layout
 
@@ -169,11 +170,13 @@ Build variables (set when building; unset or empty means the default):
 | `SECOPS_PROMOTION_TIMEOUT` | orchestrator | `72 hours` | No decision in time leaves the rule in Log |
 | `SECOPS_RULE_TTL_DAYS` | orchestrator | `14` | After this, the daily check proposes disabling the rule |
 | `SECOPS_FOUR_EYES` | orchestrator | `true` | Whoever opened a case cannot approve it |
+| `SECOPS_RETENTION_DAYS` | orchestrator | empty | Delete closed cases, with their evidence, this many days after they closed (1–3650). Empty or `0` means never. See [Retention](#retention) |
 | `SECOPS_GATEWAY_HOSTNAME` | gateway | empty | Custom domain for the gateway; empty means no public hostname |
 | `SECOPS_TEAM_DOMAIN` | gateway | empty | Access team domain |
 | `SECOPS_ACCESS_AUD` | gateway | empty | Access application AUD tag; empty refuses every UI request |
 | `SECOPS_SCHEDULED_ZONES` | gateway | empty | Zones for the weekly review (Mondays 06:00 UTC) |
 | `SECOPS_APPROVERS` | gateway | empty | Comma-separated emails allowed to decide; empty means anyone Access admits |
+| `SECOPS_ADMINS` | gateway | empty | Comma-separated emails allowed to delete cases from the UI; empty means nobody |
 
 Secrets: `CF_READ_TOKEN`, `CF_WRITE_TOKEN` and `APPROVAL_KEY` on the broker; `WEBHOOK_SECRET` and `APPROVAL_KEY` on the gateway. The orchestrator has none.
 
@@ -240,9 +243,30 @@ These depend on a real account and were not exercised by the offline tests. The 
 - Ship each Worker on its own with [gradual deployments](https://developers.cloudflare.com/workers/versions-and-deployments/gradual-deployments/).
 - Rotate the API tokens and `APPROVAL_KEY` before they expire, and review token permissions whenever the scope changes.
 - Whoever can deploy the broker controls what it does: deploy through reviewed CI with a token scoped to these Workers.
-- Two Cron Triggers run on the gateway: the weekly review (Mondays 06:00 UTC) and the daily upkeep (05:00 UTC), which opens expiry cases and closes open cases whose Workflow ended without closing them, for example an instance you terminated by hand. A failed run fails the invocation, so it shows in the dashboard's Cron events.
+- Two Cron Triggers run on the gateway: the weekly review (Mondays 06:00 UTC) and the daily upkeep (05:00 UTC), which opens expiry cases, closes open cases whose Workflow ended without closing them (for example an instance you terminated by hand), and, with `SECOPS_RETENTION_DAYS` set, deletes old closed cases. A failed run fails the invocation, so it shows in the dashboard's Cron events.
 - Alerts and Threat Events open at most three cases per zone at a time. Further alerts for that zone are answered with 202 and logged in the gateway's logs (`alert not opened`), so an alert storm cannot flood the case list or the model.
 
 ### Retention
 
-Nothing is deleted automatically. Evidence in R2, and the cases, approvals and audit trail in D1, are what each approval was based on, so how long to keep them is your decision. To expire raw evidence, add an [R2 lifecycle rule](https://developers.cloudflare.com/r2/buckets/object-lifecycles/) on the `cases/` prefix of `secops-evidence`. The D1 rows still reference those objects, and the evidence view then shows the item without its raw body. Keep evidence at least as long as the rules it justified (`SECOPS_RULE_TTL_DAYS`) and as long as your audit policy requires.
+Evidence in R2, and the cases, approvals and audit trail in D1, are what each approval was based on, so how long to keep them is your decision. Nothing is deleted until you choose to. There are two ways to delete, and both remove the same data:
+
+- **One case, from the UI.** List the people who may delete in `SECOPS_ADMINS`. They see **Delete case** on every closed case. The delete page shows what will be removed, and the admin types the case's short ID to confirm.
+- **Everything older than N days.** Set `SECOPS_RETENTION_DAYS`. The daily upkeep then deletes closed cases that closed longer ago than that, up to 25 per run. Choose at least `SECOPS_RULE_TTL_DAYS`, and as long as your audit policy requires.
+
+Deleting a case removes the case, its evidence items and every object under `cases/<caseId>/` in `secops-evidence`, its analyses, proposals, decisions and audit events. One audit record remains: the case ID, zone, trigger, outcome and dates, who deleted it (or `retention`) and when, and how much was removed. It holds nothing the case collected and no one's notes. With `SECOPS_RETENTION_DAYS` set, these records are themselves deleted once they are older than the retention period.
+
+Deleting a case never changes a zone. To keep the harness from losing track of a rule, a case is kept, both from the UI and from the daily purge, while:
+
+- it is not closed;
+- a Log rule it applied is still live (roll it back first; the daily check proposes that once the rule expires);
+- an open expiry case is rolling back one of its rules;
+- it holds the rollback of a rule that another case created, and that case still exists (delete that one first).
+
+The delete page names the reason. The daily purge retries such cases on every run.
+
+Some copies live outside D1 and R2 and expire on their own schedule:
+
+- Each Workflow instance keeps its step outputs for 30 days (`defaultRetention` in `workers/orchestrator/cloudflare.config.ts`).
+- AI Gateway logs the prompts it relays, which contain evidence facts. Set its [log retention](https://developers.cloudflare.com/ai-gateway/observability/logging/) or turn logging off.
+- Workers Logs keeps each Worker's logs, which carry case IDs and Access emails, for its retention period.
+- The broker's per-zone lock holds case and proposal IDs, never evidence: its change log and dry runs for 7 days, and its record of applied writes, so a retried write is never applied twice, without expiry.

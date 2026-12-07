@@ -33,6 +33,16 @@ const SECTIONS: Section[] = [
 			},
 			{ id: "workflow", term: "Workflow instance", body: html`<p>The durable run behind a case, with the case ID as its instance ID. The dashboard shows each step, its retries and its output. ${ext(`${DOCS}/workflows/`, "Workflows docs")}</p>` },
 			{ id: "zero-wire", term: "Zero Wire", body: html`<p>Cloudflare Radar's briefings on newly exploited vulnerabilities: affected technology, CVE, and which WAF managed rules cover it. The harness reads the briefing once from the Zero Wire JSON Feed and treats it as untrusted evidence. ${ext("https://radar.cloudflare.com/zero-wire", "Zero Wire on Radar")}</p>` },
+			{
+				id: "delete",
+				term: "Deleting a case",
+				body: html`<p>Admins listed in <code>SECOPS_ADMINS</code> can delete a closed case from its page. This removes the case, its evidence (including the stored raw evidence), analyses, proposals, decisions and audit events. One record remains: the case ID, zone, trigger, outcome and dates, who deleted it and when, and how much was removed. Rules on the zone are not changed. A case stays while a rule it applied is still live, while an open expiry case is rolling back one of its rules, or while it holds the rollback of another case's rule; the delete page says which.</p>`,
+			},
+			{
+				id: "retention",
+				term: "Retention",
+				body: html`<p>Off by default: nothing is deleted automatically. With <code>SECOPS_RETENTION_DAYS</code> set, the daily upkeep deletes closed cases that closed longer ago than that, the same way an admin would, and the deletion records older than that. Cases kept for the reasons above are retried each day.</p>`,
+			},
 			{ id: "live-refresh", term: "Live refresh", body: html`<p>While a case is collecting or analyzing, its page reloads every few seconds (the case list every ten) and fills in as evidence and analyses arrive. Pages waiting for your decision never reload, so a note you are typing is never lost.</p>` },
 		],
 	},

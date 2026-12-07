@@ -25,6 +25,8 @@ export interface CasesView {
 	query: CaseListQuery;
 	/** The viewer paused automatic reloads (?live=0). */
 	paused: boolean;
+	/** A one-off message, for example after a case was deleted. */
+	notice?: { kind: "good" | "bad"; message: string };
 	now?: number;
 }
 
@@ -155,6 +157,7 @@ export function casesList(view: CasesView): { content: SafeHtml; refreshSeconds?
 ${pager(view)}`;
 
 	const content = html`<div class="page-head"><h1>Cases</h1><a class="btn primary" href="/cases/new">+ New Zero Wire case</a></div>
+${view.notice ? html`<div class="banner ${view.notice.kind}">${view.notice.message}</div>` : ""}
 <div class="card">${filterForm(query, paused)}${quickFilters(query)}</div>
 ${query.zoneId ? html`<div class="banner info">Showing cases for zone <code>${query.zoneId}</code>. <a href="${listHref({ ...filtersOf(query), zoneId: undefined })}">Show every zone</a></div>` : ""}
 <div class="list-meta"><span>${page.cases.length > 0 ? html`Showing ${page.cases.length} of ${total} ${filtered ? "matching " : ""}case(s)` : html`${total} ${filtered ? "matching " : ""}case(s)`}</span>${liveNote}</div>
