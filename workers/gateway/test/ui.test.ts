@@ -35,6 +35,21 @@ describe("case page", () => {
 		expect(page).toContain("an absence claim may cite only absence_supported evidence");
 	});
 
+	it("shows the alert that opened the case, and nothing for cases without one", async () => {
+		const { view } = await seeded();
+		const page = await (await request(`/cases/${view.id}`)).text();
+		expect(page).toContain('<h2 id="alert-title" class="flush">Alert</h2>');
+		expect(page).toContain("Advanced Security Events Alert");
+		expect(page).toContain("<code>clickhouse_alert_fw_ent_anomaly</code>");
+		expect(page).toContain("SecOps · Advanced Security Events");
+		expect(page).toContain("A spike in security events has been detected for example.com for service firewallManaged.");
+		expect(page).toContain("Alert data");
+		expect(page).toContain("&quot;service&quot;: &quot;firewallManaged&quot;");
+
+		await fake().__seed({ ...view, alert: null });
+		expect(await (await request(`/cases/${view.id}`)).text()).not.toContain('id="alert-title"');
+	});
+
 	it("escapes attacker-influenced text everywhere and runs no script", async () => {
 		const { view } = await seeded(
 			{ ref: XSS, outcomeReason: XSS },
@@ -45,6 +60,7 @@ describe("case page", () => {
 			finding: { ...view.finding!, claims: [{ ...view.finding!.claims[0]!, text: XSS }] },
 			evidence: view.evidence.map((e) => ({ ...e, reason: XSS })),
 			audit: [{ ...view.audit[0]!, detail: { note: XSS } }],
+			alert: { name: XSS, text: XSS, type: XSS, policyName: XSS, data: XSS },
 		});
 		const response = await request(`/cases/${view.id}`);
 		const page = await response.text();

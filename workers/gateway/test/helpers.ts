@@ -106,6 +106,14 @@ export async function caseView(overrides: Partial<CaseView> = {}, proposalOverri
 		workflowInstanceId: id,
 		window: { start: new Date(Date.now() - 7_200_000).toISOString(), end: new Date(Date.now() - 3_600_000).toISOString() },
 		zeroWire: null,
+		alert: {
+			name: "Advanced Security Events Alert",
+			text: "A spike in security events has been detected for example.com for service firewallManaged.",
+			type: "clickhouse_alert_fw_ent_anomaly",
+			policyName: "SecOps · Advanced Security Events",
+			firedAt: new Date(Date.now() - 3_600_000).toISOString(),
+			data: JSON.stringify({ zone_tag: zoneId, service: "firewallManaged" }, null, 2),
+		},
 		finding: {
 			classification: "credential_attack",
 			claims: [

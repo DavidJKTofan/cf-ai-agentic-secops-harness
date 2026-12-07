@@ -2,7 +2,7 @@ import type { SpecialistDefinition } from "./types.ts";
 
 export const exposure: SpecialistDefinition = {
 	name: "exposure",
-	promptVersion: "exposure-v3",
+	promptVersion: "exposure-v4",
 	sources: ["zero_wire", "rulesets_api", "security_analytics"],
 	templates: ["T3_managed_rule_override"],
 	appliesTo: (trigger) => trigger === "zero_wire",

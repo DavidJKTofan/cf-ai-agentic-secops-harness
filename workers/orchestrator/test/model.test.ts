@@ -2,9 +2,10 @@
 import { describe, expect, it, vi } from "vitest";
 import type { CaseParams, EvidenceFact } from "@secops/shared";
 import { caseContext, LESSONS } from "../src/analyze/index.ts";
-import { buildMessages, callModel, safeJson, type ModelInput } from "../src/analyze/model.ts";
+import { buildMessages, callModel, MAX_COMPLETION_TOKENS, ModelOutputTruncatedError, responseFormat, safeJson, specialistSchema, type ModelInput } from "../src/analyze/model.ts";
 import { SPECIALIST_JSON_SCHEMA } from "../src/analyze/schema.ts";
 import { exposure } from "../src/analyze/specialists/exposure.ts";
+import { intelligence } from "../src/analyze/specialists/intelligence.ts";
 import { traffic } from "../src/analyze/specialists/traffic.ts";
 
 const hostile: EvidenceFact = {
@@ -27,9 +28,11 @@ describe("callModel", () => {
 		expect(raw).toBe('{"claims":[]}');
 		const [model, inputs, options] = run.mock.calls[0]!;
 		expect(model).toBe("@cf/meta/llama-3.3-70b-instruct-fp8-fast");
-		expect(Object.keys(inputs).sort()).toEqual(["max_tokens", "messages", "response_format", "temperature"]);
+		expect(Object.keys(inputs).sort()).toEqual(["max_completion_tokens", "messages", "response_format", "temperature"]);
 		expect(inputs).not.toHaveProperty("tools");
-		expect(inputs.response_format).toEqual({ type: "json_schema", json_schema: SPECIALIST_JSON_SCHEMA });
+		expect(inputs.max_completion_tokens).toBe(MAX_COMPLETION_TOKENS);
+		// The documented { name, schema, strict } shape: a bare schema here was never seen by DeepSeek V4.1 Flash's reasoning.
+		expect(inputs.response_format).toEqual({ type: "json_schema", json_schema: { name: "specialist_analysis", schema: specialistSchema(exposure), strict: true } });
 		expect(options).toEqual({ gateway: { id: "secops", metadata: { caseId: "c1", specialist: "exposure" } } });
 	});
 
@@ -78,6 +81,19 @@ describe("callModel", () => {
 		expect(JSON.stringify(run.mock.calls)).not.toMatch(/openedBy|opened_by/);
 	});
 
+	it("throws when the answer stopped at the output limit, instead of passing on cut-off JSON", async () => {
+		const cut = {
+			choices: [{ index: 0, finish_reason: "length", message: { role: "assistant", content: '{"claims":[{"text":"The one-hour window contains 2,866 ev' } }],
+			usage: { completion_tokens: MAX_COMPLETION_TOKENS, completion_tokens_details: { reasoning_tokens: 16_000 } },
+		};
+		const run = vi.fn().mockResolvedValue(cut);
+		const call = callModel({ run }, "g", "@cf/deepseek-ai/deepseek-v4.1-flash-1017", traffic, input());
+		await expect(call).rejects.toBeInstanceOf(ModelOutputTruncatedError);
+		await expect(callModel({ run }, "g", "m", traffic, input())).rejects.toThrow(/output limit.*16000 tokens went to reasoning.*AI_REASONING_EFFORT/);
+		const empty = vi.fn().mockResolvedValue({ choices: [{ finish_reason: "length", message: { content: "" } }] });
+		await expect(callModel({ run: empty }, "g", "m", traffic, input())).rejects.toThrow(/output limit/);
+	});
+
 	it("propagates model failures so the step can retry", async () => {
 		const run = vi.fn().mockRejectedValue(new Error("3040: capacity"));
 		await expect(callModel({ run }, "g", "m", traffic, input())).rejects.toThrow("capacity");
@@ -101,5 +117,21 @@ describe("buildMessages", () => {
 		expect(system!.content).toContain("T1_ratelimit_fingerprint_path");
 		expect(system!.content).not.toContain("T4_false_positive_exception");
 		expect(system!.content).toContain("<lessons>");
+	});
+
+	it("puts the output schema in the prompt, since reasoning models never see response_format while they think", () => {
+		const [system] = buildMessages(traffic, input());
+		expect(system!.content).toContain(`Output schema (JSON Schema):\n${JSON.stringify(specialistSchema(traffic))}`);
+		expect(responseFormat(traffic).json_schema.schema).toEqual(specialistSchema(traffic));
+	});
+});
+
+describe("specialistSchema", () => {
+	it("offers only the specialist's own templates, or none", () => {
+		const t = specialistSchema(traffic) as { properties: { recommended_template: unknown } };
+		expect(t.properties.recommended_template).toEqual({ anyOf: [{ type: "string", enum: [...traffic.templates] }, { type: "null" }] });
+		expect(JSON.stringify(specialistSchema(intelligence))).not.toMatch(/T\d_/);
+		// The shared schema is left as it was.
+		expect(JSON.stringify(SPECIALIST_JSON_SCHEMA)).toContain("T4_false_positive_exception");
 	});
 });

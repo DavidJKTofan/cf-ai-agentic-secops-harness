@@ -522,12 +522,13 @@ export async function caseView(db: D1Database, caseId: string): Promise<CaseView
 		listApprovals(db, caseId),
 		listAudit(db, caseId),
 	]);
-	const input = JSON.parse(row.input_json) as { zeroWire?: CaseView["zeroWire"] };
+	const input = JSON.parse(row.input_json) as { zeroWire?: CaseView["zeroWire"]; alert?: CaseView["alert"] };
 	const finding = row.finding_json ? (JSON.parse(row.finding_json) as Finding) : null;
 	return {
 		...toSummary({ ...row, classification: finding?.classification ?? null }),
 		window: { start: row.window_start, end: row.window_end },
 		zeroWire: input.zeroWire ?? null,
+		alert: input.alert ?? null,
 		workflowInstanceId: row.workflow_instance_id,
 		finding,
 		evidence: evidence.map(({ caseId: _caseId, ...item }) => item),

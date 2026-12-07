@@ -44,11 +44,20 @@ export interface ZeroWireInput {
 	briefingUrl: string;
 }
 
+/** A Notifications alert as delivered. Every field is untrusted: shown to people, never executed. */
 export interface AlertInput {
 	/** Alert name or type as delivered by Notifications. */
 	name: string;
-	/** Free text from the alert. Untrusted: shown to people, summarized for models, never executed. */
+	/** Free text from the alert, summarized for models. */
 	text?: string;
+	/** `alert_type`, for example `clickhouse_alert_fw_ent_anomaly`. */
+	type?: string;
+	/** The Notifications policy that sent it. */
+	policyName?: string;
+	/** When it fired, ISO 8601 (from `ts`, clamped to the last 7 days). */
+	firedAt?: string;
+	/** The alert-specific `data` object as indented JSON, capped. */
+	data?: string;
 }
 
 /** What the gateway asks the orchestrator to open. */
@@ -359,6 +368,8 @@ export interface AuditEvent {
 export interface CaseView extends CaseSummary {
 	window: CaseWindow;
 	zeroWire: ZeroWireInput | null;
+	/** The alert that opened the case, as delivered; null for other triggers. */
+	alert: AlertInput | null;
 	/** The SecOpsCase Workflow instance running this case; null if it never started. */
 	workflowInstanceId: string | null;
 	/** Collectors and specialists this case runs, for progress. Absent from older orchestrators. */

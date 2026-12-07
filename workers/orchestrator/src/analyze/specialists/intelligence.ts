@@ -2,7 +2,7 @@ import type { SpecialistDefinition } from "./types.ts";
 
 export const intelligence: SpecialistDefinition = {
 	name: "intelligence",
-	promptVersion: "intelligence-v1",
+	promptVersion: "intelligence-v2",
 	sources: ["intel", "threat_events"],
 	templates: [],
 	appliesTo: (trigger) => trigger !== "expiry",

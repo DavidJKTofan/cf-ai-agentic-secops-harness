@@ -143,7 +143,7 @@ Open a Zero Wire case from the UI to follow one end to end. Without tokens and m
 
 6. Create an [AI Gateway](https://developers.cloudflare.com/ai-gateway/) named `secops` (or set `SECOPS_AI_GATEWAY_ID`) for logging, rate limiting and caching of model calls.
 7. Protect the gateway. Set `SECOPS_GATEWAY_HOSTNAME`, then create an Access application for that hostname, with a policy that allows only your approvers and requires strong MFA. Add a second, more specific application or policy that bypasses Access for `/webhooks/notifications` only. Set `SECOPS_TEAM_DOMAIN` (for example `yourteam.cloudflareaccess.com`) and `SECOPS_ACCESS_AUD` (the application's AUD tag), then deploy again. The gateway verifies the Access token itself, so a missing policy fails closed.
-8. Connect alerts. Create a [Notifications webhook](https://developers.cloudflare.com/notifications/get-started/configure-webhooks/) to `https://<your-hostname>/webhooks/notifications` with your `WEBHOOK_SECRET` as the secret, and subscribe the Security Events Alert or Advanced Security Events Alert to it. If an alert type does not name its zone in the payload, add `?zone=<zone ID>` to the URL. For Threat Events, add `&trigger=threat_events`.
+8. Connect alerts. Create a [Notifications webhook](https://developers.cloudflare.com/notifications/get-started/configure-webhooks/) to `https://<your-hostname>/webhooks/notifications` with your `WEBHOOK_SECRET` as the secret, and subscribe the Security Events Alert or Advanced Security Events Alert to it. If an alert type does not name its zone in the payload, add `?zone=<zone ID>` to the URL. For Threat Events, add `&trigger=threat_events`. Cloudflare's test sends ("Save and Test" on the destination, "Test" on a policy) are answered with 202 and open no case.
 
 `.github/workflows/deploy.yml` runs the same deploy by hand from GitHub, in a `production` environment that you can protect with required reviewers. `.github/workflows/ci.yml` type checks, tests and dry-runs every push without credentials.
 
@@ -161,7 +161,7 @@ Build variables (set when building; unset or empty means the default):
 | `SECOPS_MAX_CHANGES_PER_ZONE_PER_HOUR` | broker | `3` | Change budget per zone; rollbacks are always allowed |
 | `SECOPS_AI_GATEWAY_ID` | orchestrator | `secops` | AI Gateway for every model call |
 | `SECOPS_AI_MODEL` | orchestrator | `@cf/meta/llama-3.3-70b-instruct-fp8-fast` | Must support [JSON Mode](https://developers.cloudflare.com/workers-ai/features/json-mode/); reasoning models such as `@cf/deepseek-ai/deepseek-v4.1-flash-1017` and `@cf/zai-org/glm-5.3` work too |
-| `SECOPS_AI_REASONING_EFFORT` | orchestrator | empty | `reasoning_effort` for reasoning models, for example `low`; empty means the model's default. GLM 5.3 defaults to `max` |
+| `SECOPS_AI_REASONING_EFFORT` | orchestrator | empty | `reasoning_effort` for reasoning models, for example `low`; empty means the model's default (`high` for DeepSeek V4.1 Flash, `max` for GLM 5.3). Reasoning is spent from the 16,384-token output budget; an analysis rejected with "stopped at its output limit" means the effort is too high |
 | `SECOPS_PROPOSALS_ENABLED` | orchestrator | `false` | `false` means report only |
 | `SECOPS_ALLOWED_TEMPLATES` | orchestrator | empty | Comma-separated, for example `T1_ratelimit_fingerprint_path` |
 | `SECOPS_OBSERVATION_WINDOW` | orchestrator | `1 hour` | How long a rule runs in Log before the next decision |

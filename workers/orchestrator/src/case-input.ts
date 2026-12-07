@@ -38,7 +38,21 @@ export function parseOpenCase(input: unknown): { ok: true; value: OpenCaseInput 
 	}
 	if (i.alert !== undefined) {
 		if (!isText(i.alert.name, 200)) return { ok: false, error: "alert.name must be 1–200 characters" };
-		value.alert = { name: i.alert.name, ...(typeof i.alert.text === "string" ? { text: i.alert.text.slice(0, 4000) } : {}) };
+		const a = i.alert;
+		const opt = (v: unknown, max: number) => (typeof v === "string" && v.length > 0 ? v.slice(0, max) : undefined);
+		const text = opt(a.text, 4000);
+		const type = opt(a.type, 200);
+		const policyName = opt(a.policyName, 200);
+		const firedAt = isIsoDate(a.firedAt) ? a.firedAt : undefined;
+		const data = opt(a.data, 4000);
+		value.alert = {
+			name: a.name,
+			...(text ? { text } : {}),
+			...(type ? { type } : {}),
+			...(policyName ? { policyName } : {}),
+			...(firedAt ? { firedAt } : {}),
+			...(data ? { data } : {}),
+		};
 	}
 	if (trigger === "expiry") {
 		if (!isUuid(i.expiryOf)) return { ok: false, error: "expiry cases need expiryOf (a proposal ID)" };

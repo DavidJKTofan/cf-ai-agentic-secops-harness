@@ -65,6 +65,7 @@ export function validateOutput(input: ValidateInput): ValidatedAnalysis {
 		parameters: {},
 	};
 	if (input.raw === null) return { ...base, rejected: input.failure ?? "no model output" };
+	if (input.raw.trim() === "") return { ...base, rejected: "the model returned an empty answer" };
 
 	let json: unknown;
 	try {

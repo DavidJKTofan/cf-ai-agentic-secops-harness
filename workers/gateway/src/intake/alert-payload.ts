@@ -29,6 +29,8 @@ export interface AlertOptions {
 /** How far back a case looks from the moment of the alert. */
 export const ALERT_WINDOW_MS = 60 * 60 * 1000;
 const MAX_AGE_MS = 7 * 86_400_000;
+/** Cap on the alert's `data` object as shown on the case page. */
+export const MAX_ALERT_DATA_CHARS = 4000;
 const REF_PART = /^[A-Za-z0-9._:-]{1,120}$/;
 const ZONE_FIELDS = ["zone_tag", "zone_id", "zoneTag", "zoneId"] as const;
 
@@ -40,6 +42,10 @@ export function parseAlert(payload: unknown, opts: AlertOptions): ParsedAlert {
 	const p = payload as NotificationPayload;
 	// Some alerts send a second event when the condition clears. Only the start opens a case.
 	if (typeof p.alert_event === "string" && /END/i.test(p.alert_event)) return ignore("alert ended");
+	// Cloudflare's own test sends carry no real event: opening a case would run the
+	// whole investigation on nothing.
+	const test = testMessageKind(p);
+	if (test) return ignore(test);
 
 	const trigger = triggerOf(opts.triggerParam);
 	if (!trigger) return ignore("unknown trigger in the webhook URL");
@@ -49,6 +55,9 @@ export function parseAlert(payload: unknown, opts: AlertOptions): ParsedAlert {
 	const at = alertTime(p.ts, opts.now);
 	const name = str(p.name, 200) ?? str(p.alert_type, 200) ?? str(p.policy_name, 200) ?? "Notification";
 	const text = str(p.text, 4000);
+	const type = str(p.alert_type, 200);
+	const policyName = str(p.policy_name, 200);
+	const data = dataOf(p.data);
 	return {
 		kind: "open",
 		input: {
@@ -57,9 +66,38 @@ export function parseAlert(payload: unknown, opts: AlertOptions): ParsedAlert {
 			ref: refOf(p, at),
 			openedBy: "system",
 			window: { start: new Date(at - ALERT_WINDOW_MS).toISOString(), end: new Date(at).toISOString() },
-			alert: { name, ...(text ? { text } : {}) },
+			alert: {
+				name,
+				...(text ? { text } : {}),
+				...(type ? { type } : {}),
+				...(policyName ? { policyName } : {}),
+				firedAt: new Date(at).toISOString(),
+				...(data ? { data } : {}),
+			},
 		},
 	};
+}
+
+/** Text of the message a webhook destination's "Save and Test" sends. */
+const DESTINATION_TEST_TEXT = /^Hello World! This is a test message sent from https:\/\/cloudflare\.com\b/;
+/** Placeholder zone name in the sample data of a policy test. Not a valid hostname (no TLD), so no real zone has it. */
+const SAMPLE_ZONE_NAME = "zone-name";
+
+/** Why a payload is one of Cloudflare's test sends, or null for a real alert. */
+export function testMessageKind(p: NotificationPayload): string | null {
+	if (typeof p.text === "string" && DESTINATION_TEST_TEXT.test(p.text.trim())) return "Cloudflare test message (webhook destination test)";
+	const data = p.data;
+	if (typeof data === "object" && data !== null && (data as Record<string, unknown>).zone_name === SAMPLE_ZONE_NAME) {
+		return "Cloudflare test notification (policy test with sample data)";
+	}
+	return null;
+}
+
+/** The alert's `data` object as indented JSON for people to read, capped; null when there is none. */
+function dataOf(data: unknown): string | null {
+	if (typeof data !== "object" || data === null || Object.keys(data).length === 0) return null;
+	const json = JSON.stringify(data, null, 2);
+	return json.length > MAX_ALERT_DATA_CHARS ? `${json.slice(0, MAX_ALERT_DATA_CHARS - 1)}…` : json;
 }
 
 function triggerOf(param: string | null): CaseTrigger | null {
