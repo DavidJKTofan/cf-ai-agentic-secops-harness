@@ -2,6 +2,7 @@
 	"name": "cf-ai-agentic-secops-harness",
 	"version": "0.1.0",
 	"private": true,
+	"license": "MIT",
 	"description": "Evidence-grounded agentic SecOps harness on Cloudflare: three Workers split by privilege, a Workflow, a Durable Object, D1, R2 and Workers AI.",
 	"type": "module",
 	"workspaces": [

@@ -269,3 +269,15 @@ Some copies live outside D1 and R2 and expire on their own schedule:
 - AI Gateway logs the prompts it relays, which contain evidence facts. Set its [log retention](https://developers.cloudflare.com/ai-gateway/observability/logging/) or turn logging off.
 - Workers Logs keeps each Worker's logs, which carry case IDs and Access emails, for its retention period.
 - The broker's per-zone lock holds case and proposal IDs, never evidence: its change log and dry runs for 7 days, and its record of applied writes, so a retried write is never applied twice, without expiry.
+
+## Disclaimer
+
+This project is for educational and demonstration purposes only. It is a personal project, not an official Cloudflare product, and it is not supported or endorsed by Cloudflare.
+
+It is provided "as is", without warranty of any kind. The author accepts no responsibility or liability for any damage, data loss, outage, blocked traffic, security incident, cost or other consequence of using it, including changes it makes to your zones' WAF rules. AI models can be wrong; every finding and proposal needs review by a qualified person before anyone acts on it.
+
+Use it responsibly and at your own risk: test it on zones you own or are authorized to manage, review the code and configuration before you deploy it, and follow your organization's change management and security policies, as well as Cloudflare's terms of service.
+
+## License
+
+Released under the [MIT License](LICENSE).
