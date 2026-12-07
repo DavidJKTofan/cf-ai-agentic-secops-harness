@@ -8,3 +8,6 @@ WEBHOOK_SECRET=
 # At least 32 random characters, identical in secops-cf-api. For example:
 #   node -e "console.log(crypto.randomBytes(32).toString('hex'))"
 APPROVAL_KEY=
+# Comma-separated emails allowed to delete cases from the UI. Empty: nobody.
+# Locally, add the simulated Access identity (analyst@example.com) to try deleting.
+ADMINS=

@@ -63,5 +63,6 @@ To change a secret (you are prompted for the value):
   npx cf workers secrets update CF_READ_TOKEN  --worker secops-cf-api
   npx cf workers secrets update APPROVAL_KEY   --worker secops-cf-api   (and secops-gateway: same value)
   npx cf workers secrets update WEBHOOK_SECRET --worker secops-gateway
+  npx cf workers secrets update ADMINS         --worker secops-gateway   (emails allowed to delete cases)
 CF_WRITE_TOKEN may stay empty until BROKER_MODE moves beyond read_only.`);
 }

@@ -126,7 +126,7 @@ describe("configuration", () => {
 		const response = await worker.fetch(req, { ...env, ADMINS: "" }, ctx);
 		await waitOnExecutionContext(ctx);
 		expect(response.status).toBe(403);
-		expect(await response.text()).toContain("SECOPS_ADMINS");
+		expect(await response.text()).toContain("ADMINS secret");
 		expect(await deleteCalls(view.id)).toEqual([]);
 	});
 });

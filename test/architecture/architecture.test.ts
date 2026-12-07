@@ -78,7 +78,7 @@ describe("privilege split (resolved build configuration)", () => {
 	it("puts Cloudflare API tokens in the broker only, and no secrets at all in the orchestrator", () => {
 		expect(bindingsOfType(configs.broker, "secret")).toEqual(["APPROVAL_KEY", "CF_READ_TOKEN", "CF_WRITE_TOKEN"]);
 		expect(bindingsOfType(configs.orchestrator, "secret")).toEqual([]);
-		expect(bindingsOfType(configs.gateway, "secret")).toEqual(["APPROVAL_KEY", "WEBHOOK_SECRET"]);
+		expect(bindingsOfType(configs.gateway, "secret")).toEqual(["ADMINS", "APPROVAL_KEY", "WEBHOOK_SECRET"]);
 	});
 
 	it("lets only the orchestrator reach the broker, and the gateway only the orchestrator, through any binding", () => {
@@ -142,7 +142,8 @@ describe("safe defaults (a fresh clone changes nothing)", () => {
 
 	it("deletes nothing automatically, and lets nobody delete cases from the UI", () => {
 		expect(text(configs.orchestrator, "RETENTION_DAYS")).toBe("");
-		expect(text(configs.gateway, "ADMINS")).toBe("");
+		// ADMINS is a secret with no default: unset, nobody can delete.
+		expect(configs.gateway.env.ADMINS?.type).toBe("secret");
 	});
 
 	it("will not deploy with the local development identity set", () => {
@@ -240,7 +241,7 @@ describe("source rules", () => {
 	it("ships an example for every secret, and commits no real .dev.vars", () => {
 		for (const [key, secrets] of [
 			["broker", ["CF_READ_TOKEN", "CF_WRITE_TOKEN", "APPROVAL_KEY"]],
-			["gateway", ["WEBHOOK_SECRET", "APPROVAL_KEY"]],
+			["gateway", ["WEBHOOK_SECRET", "APPROVAL_KEY", "ADMINS"]],
 		] as const) {
 			const example = readFileSync(join(root, WORKERS[key], ".dev.vars.example"), "utf8");
 			for (const name of secrets) expect(example, `${key} ${name}`).toMatch(new RegExp(`^${name}=$`, "m"));

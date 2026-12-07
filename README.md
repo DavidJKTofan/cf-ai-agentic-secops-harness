@@ -130,7 +130,7 @@ Open a Zero Wire case from the UI to follow one end to end. Without tokens and m
 
 4. Write the secrets for the first deploy. `cf deploy` refuses to create a Worker whose declared secrets have no value, and a secret cannot be set before its Worker exists, so the first deploy uploads them from two dotenv files. Keep the files outside the repository, readable only by you, and delete them after the deploy.
 
-   `~/.secops/cf-api.env` holds `CF_READ_TOKEN=…`, `CF_WRITE_TOKEN=` and `APPROVAL_KEY=…`; `~/.secops/gateway.env` holds `WEBHOOK_SECRET=…` and `APPROVAL_KEY=…`.
+   `~/.secops/cf-api.env` holds `CF_READ_TOKEN=…`, `CF_WRITE_TOKEN=` and `APPROVAL_KEY=…`; `~/.secops/gateway.env` holds `WEBHOOK_SECRET=…`, `APPROVAL_KEY=…` and `ADMINS=` (the emails allowed to delete cases, comma-separated, or empty for nobody).
 
    Use the same random `APPROVAL_KEY` (at least 32 characters) in both files, and a `WEBHOOK_SECRET` of at least 16. Create the API tokens yourself in the dashboard, account-owned, scoped to the managed zones, with an expiry. The permissions are listed in `workers/cf-api/.dev.vars.example`. Leave `CF_WRITE_TOKEN` empty until you move past report-only; an empty token counts as not configured, so the broker refuses every write. An empty `CF_READ_TOKEN` likewise refuses every read.
 
@@ -176,9 +176,8 @@ Build variables (set when building; unset or empty means the default):
 | `SECOPS_ACCESS_AUD` | gateway | empty | Access application AUD tag; empty refuses every UI request |
 | `SECOPS_SCHEDULED_ZONES` | gateway | empty | Zones for the weekly review (Mondays 06:00 UTC) |
 | `SECOPS_APPROVERS` | gateway | empty | Comma-separated emails allowed to decide; empty means anyone Access admits |
-| `SECOPS_ADMINS` | gateway | empty | Comma-separated emails allowed to delete cases from the UI; empty means nobody |
 
-Secrets: `CF_READ_TOKEN`, `CF_WRITE_TOKEN` and `APPROVAL_KEY` on the broker; `WEBHOOK_SECRET` and `APPROVAL_KEY` on the gateway. The orchestrator has none.
+Secrets: `CF_READ_TOKEN`, `CF_WRITE_TOKEN` and `APPROVAL_KEY` on the broker; `WEBHOOK_SECRET`, `APPROVAL_KEY` and `ADMINS` on the gateway. `ADMINS` lists the emails allowed to delete cases from the UI, comma-separated; missing or empty means nobody. The orchestrator has none.
 
 ## Rollout
 
@@ -250,7 +249,7 @@ These depend on a real account and were not exercised by the offline tests. The 
 
 Evidence in R2, and the cases, approvals and audit trail in D1, are what each approval was based on, so how long to keep them is your decision. Nothing is deleted until you choose to. There are two ways to delete, and both remove the same data:
 
-- **One case, from the UI.** List the people who may delete in `SECOPS_ADMINS`. They see **Delete case** on every closed case. The delete page shows what will be removed, and the admin types the case's short ID to confirm.
+- **One case, from the UI.** List the people who may delete, comma-separated, in the gateway's `ADMINS` secret: `npx cf workers secrets update ADMINS --worker secops-gateway`. They see **Delete case** on every closed case. The delete page shows what will be removed, and the admin types the case's short ID to confirm.
 - **Everything older than N days.** Set `SECOPS_RETENTION_DAYS`. The daily upkeep then deletes closed cases that closed longer ago than that, up to 25 per run. Choose at least `SECOPS_RULE_TTL_DAYS`, and as long as your audit policy requires.
 
 Deleting a case removes the case, its evidence items and every object under `cases/<caseId>/` in `secops-evidence`, its analyses, proposals, decisions and audit events. One audit record remains: the case ID, zone, trigger, outcome and dates, who deleted it (or `retention`) and when, and how much was removed. It holds nothing the case collected and no one's notes. With `SECOPS_RETENTION_DAYS` set, these records are themselves deleted once they are older than the retention period.

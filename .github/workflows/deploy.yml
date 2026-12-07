@@ -63,4 +63,3 @@ jobs:
           SECOPS_ACCESS_AUD: ${{ vars.SECOPS_ACCESS_AUD }}
           SECOPS_SCHEDULED_ZONES: ${{ vars.SECOPS_SCHEDULED_ZONES }}
           SECOPS_APPROVERS: ${{ vars.SECOPS_APPROVERS }}
-          SECOPS_ADMINS: ${{ vars.SECOPS_ADMINS }}

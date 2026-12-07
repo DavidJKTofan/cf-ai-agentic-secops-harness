@@ -17,7 +17,7 @@ export interface DetailOptions {
 	notice?: { kind: "good" | "bad"; message: string };
 	links?: LinkContext;
 	now?: number;
-	/** The viewer is an admin (SECOPS_ADMINS): closed cases offer a Delete link. */
+	/** The viewer is an admin (the ADMINS secret): closed cases offer a Delete link. */
 	canDelete?: boolean;
 }
 
