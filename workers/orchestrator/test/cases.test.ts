@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { CASES_METHODS, HARNESS_PREFIX, type CaseParams, type CaseStatus, type Proposal } from "@secops/shared";
 import { closeCase, expiredRules, getCaseRow, insertCase, insertProposal, saveFinding, setApplied, setDryRun, setStatus } from "../src/cases.ts";
 import { storeItem } from "../src/evidence-store.ts";
+import { parseOpenCase } from "../src/case-input.ts";
 import { cases, newZone, openInput, TEST_APPROVAL_KEY } from "./helpers.ts";
 import { APPROVAL_TTL_MS, signApproval, type Approval } from "@secops/shared";
 import { proposalIdFor } from "../src/propose/index.ts";
@@ -76,6 +77,23 @@ describe("Cases RPC", () => {
 		const { params } = await seed("analyzing");
 		const again = await cases().openCase({ ...openInput(params.zoneId), ref: params.ref });
 		expect(again).toEqual({ caseId: params.caseId, created: false });
+	});
+
+	it("keeps the alert as delivered and shows it on the case, dropping malformed fields", async () => {
+		const alert = {
+			name: "Advanced Security Events Alert",
+			text: "A spike in security events has been detected for shop.example.com.",
+			type: "clickhouse_alert_fw_ent_anomaly",
+			policyName: "SecOps · Advanced Security Events",
+			firedAt: "2026-12-06T22:28:00.000Z",
+			data: '{\n  "service": "firewallManaged"\n}',
+		};
+		const parsed = parseOpenCase({ ...openInput(newZone()), alert: { ...alert, firedAt: "yesterday", type: 42, extra: "dropped" } });
+		expect(parsed.ok && parsed.value.alert).toEqual({ name: alert.name, text: alert.text, policyName: alert.policyName, data: alert.data });
+		const { params } = await seed("analyzing", { alert });
+		expect((await cases().getCase(params.caseId))?.alert).toEqual(alert);
+		const { params: none } = await seed("analyzing", { trigger: "schedule", alert: undefined });
+		expect((await cases().getCase(none.caseId))?.alert).toBeNull();
 	});
 
 	it("lists cases and serves redacted evidence", async () => {

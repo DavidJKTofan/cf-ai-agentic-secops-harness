@@ -29,6 +29,8 @@ export interface AlertOptions {
 /** How far back a case looks from the moment of the alert. */
 export const ALERT_WINDOW_MS = 60 * 60 * 1000;
 const MAX_AGE_MS = 7 * 86_400_000;
+/** Cap on the alert's `data` object as shown on the case page. */
+export const MAX_ALERT_DATA_CHARS = 4000;
 const REF_PART = /^[A-Za-z0-9._:-]{1,120}$/;
 const ZONE_FIELDS = ["zone_tag", "zone_id", "zoneTag", "zoneId"] as const;
 
@@ -49,6 +51,9 @@ export function parseAlert(payload: unknown, opts: AlertOptions): ParsedAlert {
 	const at = alertTime(p.ts, opts.now);
 	const name = str(p.name, 200) ?? str(p.alert_type, 200) ?? str(p.policy_name, 200) ?? "Notification";
 	const text = str(p.text, 4000);
+	const type = str(p.alert_type, 200);
+	const policyName = str(p.policy_name, 200);
+	const data = dataOf(p.data);
 	return {
 		kind: "open",
 		input: {
@@ -57,9 +62,23 @@ export function parseAlert(payload: unknown, opts: AlertOptions): ParsedAlert {
 			ref: refOf(p, at),
 			openedBy: "system",
 			window: { start: new Date(at - ALERT_WINDOW_MS).toISOString(), end: new Date(at).toISOString() },
-			alert: { name, ...(text ? { text } : {}) },
+			alert: {
+				name,
+				...(text ? { text } : {}),
+				...(type ? { type } : {}),
+				...(policyName ? { policyName } : {}),
+				firedAt: new Date(at).toISOString(),
+				...(data ? { data } : {}),
+			},
 		},
 	};
+}
+
+/** The alert's `data` object as indented JSON for people to read, capped; null when there is none. */
+function dataOf(data: unknown): string | null {
+	if (typeof data !== "object" || data === null || Object.keys(data).length === 0) return null;
+	const json = JSON.stringify(data, null, 2);
+	return json.length > MAX_ALERT_DATA_CHARS ? `${json.slice(0, MAX_ALERT_DATA_CHARS - 1)}…` : json;
 }
 
 function triggerOf(param: string | null): CaseTrigger | null {

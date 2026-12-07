@@ -70,6 +70,7 @@ describe("validateOutput", () => {
 
 	it.each([
 		["not JSON", "output is not valid JSON"],
+		["  ", "the model returned an empty answer"],
 		[JSON.stringify({ claims: [], classification: "credential_attack", recommended_template: null, parameters: {}, tools: ["fetch"] }), "output does not match the schema"],
 		[JSON.stringify({ claims: [], classification: "make_it_block", recommended_template: null, parameters: {} }), "output does not match the schema: classification"],
 		[JSON.stringify({ claims: [], classification: "api_abuse", recommended_template: "T9_delete_zone", parameters: {} }), "output does not match the schema: recommended_template"],

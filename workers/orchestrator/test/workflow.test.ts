@@ -396,7 +396,7 @@ describe("SecOpsCase Workflow", () => {
 		expect(matched.summary.matches).toEqual([
 			{ name: ruleName, managedRulesetId: CLOUDFLARE_MANAGED_RULESET, ruleId: MANAGED_RULE, matchedBy: "description", defaultAction: "log", overriddenOnZone: false },
 		]);
-		expect(awaiting.analyses.find((a) => a.specialist === "exposure")).toMatchObject({ promptVersion: "exposure-v3", recommendedTemplate: "T3_managed_rule_override" });
+		expect(awaiting.analyses.find((a) => a.specialist === "exposure")).toMatchObject({ promptVersion: "exposure-v4", recommendedTemplate: "T3_managed_rule_override" });
 
 		await cases().decide(caseId, await sign(awaiting, "log"));
 		await cases().decide(caseId, await sign(await waitForStatus(caseId, "awaiting_next_stage"), "block"));

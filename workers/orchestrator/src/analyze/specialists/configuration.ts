@@ -2,7 +2,7 @@ import type { SpecialistDefinition } from "./types.ts";
 
 export const configuration: SpecialistDefinition = {
 	name: "configuration",
-	promptVersion: "configuration-v1",
+	promptVersion: "configuration-v2",
 	sources: ["rulesets_api", "security_analytics"],
 	templates: ["T3_managed_rule_override", "T4_false_positive_exception"],
 	appliesTo: (trigger) => trigger !== "expiry",

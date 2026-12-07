@@ -46,6 +46,7 @@ ${opts.notice ? html`<div class="banner ${opts.notice.kind}">${opts.notice.messa
 ${outcome(view, ctx, opts.email)}
 ${progress(view, now)}
 ${summary(view, ctx, now)}
+${alertCard(view, now)}
 ${finding(view)}
 ${proposals(view, pending, opts.email)}
 ${evidence(view, ctx)}
@@ -200,6 +201,25 @@ ${v.closedAt ? html`<dt>Closed</dt><dd>${when(v.closedAt)}</dd>` : ""}
 <dt>Workflow</dt><dd>${v.workflowInstanceId ? html`<code>${v.workflowInstanceId}</code> · ${ext(workflowInstanceUrl(ctx, v.workflowInstanceId), "open instance")}` : html`<span class="muted">no instance recorded</span>`}</dd>
 </dl>
 </details>`;
+}
+
+// ── Alert ─────────────────────────────────────────────────────────────────
+
+/** The Notifications alert that opened the case, as delivered. Untrusted text: escaped, only trusted URLs linked. */
+function alertCard(v: CaseView, now: number): SafeHtml {
+	const a = v.alert;
+	if (!a) return html``;
+	return html`<section class="card" aria-labelledby="alert-title">
+<h2 id="alert-title" class="flush">Alert</h2>
+<dl class="meta">
+<dt>Name</dt><dd><strong>${a.name}</strong></dd>
+${a.type ? html`<dt>Type</dt><dd><code>${a.type}</code></dd>` : ""}
+${a.policyName ? html`<dt>Policy</dt><dd>${a.policyName}</dd>` : ""}
+${a.firedAt ? html`<dt>Fired</dt><dd>${when(a.firedAt)} <span class="muted">(${ago(a.firedAt, now)})</span></dd>` : ""}
+</dl>
+${a.text ? html`<pre class="short">${linkify(a.text)}</pre>` : html`<p class="muted">The alert carried no text.</p>`}
+${a.data ? html`<details class="fold"><summary>Alert data <span class="hint">as delivered by Notifications</span></summary><pre class="short">${a.data}</pre></details>` : ""}
+</section>`;
 }
 
 function evidenceLink(v: CaseView, id: string): SafeHtml {

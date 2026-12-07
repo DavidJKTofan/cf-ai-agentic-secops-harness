@@ -161,7 +161,7 @@ Build variables (set when building; unset or empty means the default):
 | `SECOPS_MAX_CHANGES_PER_ZONE_PER_HOUR` | broker | `3` | Change budget per zone; rollbacks are always allowed |
 | `SECOPS_AI_GATEWAY_ID` | orchestrator | `secops` | AI Gateway for every model call |
 | `SECOPS_AI_MODEL` | orchestrator | `@cf/meta/llama-3.3-70b-instruct-fp8-fast` | Must support [JSON Mode](https://developers.cloudflare.com/workers-ai/features/json-mode/); reasoning models such as `@cf/deepseek-ai/deepseek-v4.1-flash-1017` and `@cf/zai-org/glm-5.3` work too |
-| `SECOPS_AI_REASONING_EFFORT` | orchestrator | empty | `reasoning_effort` for reasoning models, for example `low`; empty means the model's default. GLM 5.3 defaults to `max` |
+| `SECOPS_AI_REASONING_EFFORT` | orchestrator | empty | `reasoning_effort` for reasoning models, for example `low`; empty means the model's default (`high` for DeepSeek V4.1 Flash, `max` for GLM 5.3). Reasoning is spent from the 16,384-token output budget; an analysis rejected with "stopped at its output limit" means the effort is too high |
 | `SECOPS_PROPOSALS_ENABLED` | orchestrator | `false` | `false` means report only |
 | `SECOPS_ALLOWED_TEMPLATES` | orchestrator | empty | Comma-separated, for example `T1_ratelimit_fingerprint_path` |
 | `SECOPS_OBSERVATION_WINDOW` | orchestrator | `1 hour` | How long a rule runs in Log before the next decision |

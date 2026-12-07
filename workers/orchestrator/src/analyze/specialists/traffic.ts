@@ -2,7 +2,7 @@ import type { SpecialistDefinition } from "./types.ts";
 
 export const traffic: SpecialistDefinition = {
 	name: "traffic",
-	promptVersion: "traffic-v1",
+	promptVersion: "traffic-v2",
 	sources: ["security_analytics", "traffic_analytics"],
 	templates: ["T1_ratelimit_fingerprint_path", "T2_custom_rule_path_signal"],
 	appliesTo: (trigger) => trigger !== "expiry",

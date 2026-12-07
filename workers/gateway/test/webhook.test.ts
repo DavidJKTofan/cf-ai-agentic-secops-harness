@@ -97,7 +97,14 @@ describe("webhook intake", () => {
 			ref: `alert:${alert.alert_correlation_id}`,
 			openedBy: "system",
 			window: { start: new Date(alert.ts * 1000 - ALERT_WINDOW_MS).toISOString(), end },
-			alert: { name: "Security Events Alert", text: alert.text },
+			alert: {
+				name: "Security Events Alert",
+				text: alert.text,
+				type: "clickhouse_alert_fw_anomaly",
+				policyName: "Security events spike",
+				firedAt: end,
+				data: JSON.stringify(alert.data, null, 2),
+			},
 		});
 		expect(response.headers.get("Content-Security-Policy")).toContain("default-src 'none'");
 
