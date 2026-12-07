@@ -36,7 +36,7 @@ const SECTIONS: Section[] = [
 			{
 				id: "delete",
 				term: "Deleting a case",
-				body: html`<p>Admins listed in <code>SECOPS_ADMINS</code> can delete a closed case from its page. This removes the case, its evidence (including the stored raw evidence), analyses, proposals, decisions and audit events. One record remains: the case ID, zone, trigger, outcome and dates, who deleted it and when, and how much was removed. Rules on the zone are not changed. A case stays while a rule it applied is still live, while an open expiry case is rolling back one of its rules, or while it holds the rollback of another case's rule; the delete page says which.</p>`,
+				body: html`<p>Admins listed in the gateway's <code>ADMINS</code> secret can delete a closed case from its page. This removes the case, its evidence (including the stored raw evidence), analyses, proposals, decisions and audit events. One record remains: the case ID, zone, trigger, outcome and dates, who deleted it and when, and how much was removed. Rules on the zone are not changed. A case stays while a rule it applied is still live, while an open expiry case is rolling back one of its rules, or while it holds the rollback of another case's rule; the delete page says which.</p>`,
 			},
 			{
 				id: "retention",

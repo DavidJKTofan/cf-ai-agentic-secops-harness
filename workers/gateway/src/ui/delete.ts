@@ -14,7 +14,7 @@ import { errorPage, page } from "./layout.ts";
 
 const MAX_FORM_BYTES = 1024;
 
-/** SECOPS_ADMINS: comma-separated emails allowed to delete cases. Empty: nobody. */
+/** ADMINS (a secret): comma-separated emails allowed to delete cases. Missing or empty: nobody. */
 export function isAdmin(env: Pick<Env, "ADMINS">, email: string): boolean {
 	return approverList(env.ADMINS).includes(email.toLowerCase());
 }
@@ -71,7 +71,7 @@ export async function handleDelete(request: Request, env: Env, caseId: string, i
 	if (request.method === "POST" && !isSameOrigin(request)) return errorPage(403, "Forbidden", "Deletions must be submitted from this site.", email);
 	if (!isAdmin(env, email)) {
 		if (request.method === "POST") log.warn("deletion refused: not an admin", { worker: "gateway", caseId, actor: email });
-		return errorPage(403, "Forbidden", "Deleting cases is limited to the admins listed in SECOPS_ADMINS.", email);
+		return errorPage(403, "Forbidden", "Deleting cases is limited to the admins listed in the gateway's ADMINS secret.", email);
 	}
 
 	const rpc = cases(env);
