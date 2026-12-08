@@ -132,7 +132,7 @@ Open a Zero Wire case from the UI to follow one end to end. Without tokens and m
 
    `~/.secops/cf-api.env` holds `CF_READ_TOKEN=…`, `CF_WRITE_TOKEN=` and `APPROVAL_KEY=…`; `~/.secops/gateway.env` holds `WEBHOOK_SECRET=…`, `APPROVAL_KEY=…`, `ADMINS=` (the emails allowed to delete cases, comma-separated, or empty for nobody) and `NOTIFY_WEBHOOK_URL=` (see [Notifications](#notifications), or empty for none).
 
-   Use the same random `APPROVAL_KEY` (at least 32 characters) in both files, and a `WEBHOOK_SECRET` of at least 16. Create the API tokens yourself in the dashboard, account-owned, scoped to the managed zones, with an expiry. The permissions are listed in `workers/cf-api/.dev.vars.example`. Leave `CF_WRITE_TOKEN` empty until you move past report-only; an empty token counts as not configured, so the broker refuses every write. An empty `CF_READ_TOKEN` likewise refuses every read.
+   Use the same random `APPROVAL_KEY` (at least 32 characters) in both files, and a `WEBHOOK_SECRET` of at least 16. Create the API tokens yourself in the dashboard, account-owned, scoped to the managed zones, with an expiry. Use two separate tokens, with the permissions in [API tokens](#api-tokens). Leave `CF_WRITE_TOKEN` empty until you move past report-only; an empty token counts as not configured, so the broker refuses every write. An empty `CF_READ_TOKEN` likewise refuses every read.
 
 5. Deploy all three Workers in order (broker, orchestrator with its D1 migrations, gateway). `cf deploy` creates the `secops` D1 database and the `secops-evidence` R2 bucket on the first deploy; the deploy script creates the `secops-notifications` queue and its dead-letter queue, `secops-notifications-dlq`, when they do not exist yet.
 
@@ -178,13 +178,42 @@ Build variables (set when building; unset or empty means the default):
 | `SECOPS_ACCESS_AUD` | gateway | empty | Access application AUD tag; empty refuses every UI request |
 | `SECOPS_SCHEDULED_ZONES` | gateway | empty | Zones for the weekly review (Mondays 06:00 UTC) |
 | `SECOPS_APPROVERS` | gateway | empty | Comma-separated emails allowed to decide; empty means anyone Access admits. Others see the case but no decision forms |
-| `SECOPS_NOTIFY_FORMAT` | gateway | `text` | `text` posts `{"text": …}` for Slack, Google Chat or Mattermost; `json` adds the structured fields. See [Notifications](#notifications) |
+| `SECOPS_NOTIFY_FORMAT` | gateway | `text` | `text` posts `{"text": …}` for Slack, Google Chat or Mattermost; `json` adds the structured fields. A Discord webhook URL always gets Discord's format. See [Notifications](#notifications) |
+
+### API tokens
+
+The broker holds two account-owned tokens (**Manage Account → Account API Tokens**). Keep them separate: the read token is used on every case, the write token only to dry-run and apply an approved rule. Scope both to the managed zones only, and give both an expiry.
+
+**`CF_READ_TOKEN`**: reads only.
+
+| Scope | Permission | Used for |
+|---|---|---|
+| Zone | Zone WAF: Read | `ev-rules-*`: the custom, managed and rate limiting rules (Rulesets API) |
+| Zone | Analytics: Read, or *Zone Observability: Read* where the dashboard lists that instead | `ev-security-events`, `ev-traffic-baseline`, `ev-impact` (GraphQL Analytics) |
+| Zone | Zone: Read | The zone's plan, so templates the plan cannot run are skipped. Without it the plan reads as unknown and the dry run refuses them instead |
+| Account | Account Analytics: Read | GraphQL Analytics |
+| Account | Intel: Read | `ev-intel-ip-*`, `ev-intel-asn-*` |
+| Account | Cloudforce One: Read | `ev-threat-events` |
+
+The broker uses no Logs or Radar permission: the Zero Wire feed is public and fetched without a token. A permission that is missing shows on the case page as `not_checked` with the API's error, never as a failed case.
+
+**`CF_WRITE_TOKEN`**: one permission, Zone → **Zone WAF: Edit** (with Read), on the managed zones. It covers custom rules, managed rule overrides and rate limiting rules. The broker uses it only for the `?dry_run=true` request and the write of an approved rule, never for reads. Leave it empty while `SECOPS_BROKER_MODE` is `read_only`.
+
+Editing a token's permissions or expiry in the dashboard keeps its value, so no secret needs updating. After you roll a token (a new value), store it again with `npx cf workers secrets update CF_READ_TOKEN --worker secops-cf-api` (or `CF_WRITE_TOKEN`).
+
+### Secrets
 
 Secrets: `CF_READ_TOKEN`, `CF_WRITE_TOKEN` and `APPROVAL_KEY` on the broker; `WEBHOOK_SECRET`, `APPROVAL_KEY`, `ADMINS` and `NOTIFY_WEBHOOK_URL` on the gateway. `ADMINS` lists the emails allowed to delete cases from the UI, comma-separated; missing or empty means nobody. The orchestrator has none.
 
 ### Notifications
 
-A case that waits for a person says so. The orchestrator, which holds no secrets, puts a short message on the `secops-notifications` queue; the gateway consumes it and posts it to the `NOTIFY_WEBHOOK_URL` secret, an https incoming-webhook URL. Messages carry the event, the case and zone IDs, the trigger, the decision asked for, its deadline and a link to the case page (with `SECOPS_GATEWAY_HOSTNAME` set). They never carry evidence, model output, notes or anyone's email. Events:
+A case that waits for a person says so. The orchestrator, which holds no secrets, puts a short message on the `secops-notifications` queue; the gateway consumes it and posts it to the `NOTIFY_WEBHOOK_URL` secret, an https incoming-webhook URL:
+
+- **Discord**: a channel webhook URL (`https://discord.com/api/webhooks/<id>/<token>`). The gateway recognizes it and sends Discord's format, with mentions disabled. To create one: in a private channel only approvers can read, open **Edit Channel → Integrations → Webhooks → New Webhook**, name it, then **Copy Webhook URL**. Creating it needs the Manage Webhooks permission on that channel.
+- **Slack, Google Chat or Mattermost**: an incoming-webhook URL. The gateway sends `{"text": …}`.
+- **Anything else**: set `SECOPS_NOTIFY_FORMAT=json` to add the structured fields.
+
+Treat the URL as a password: anyone who has it can post to the channel. Store it with `npx cf workers secrets update NOTIFY_WEBHOOK_URL --worker secops-gateway`. Messages carry the event, the case and zone IDs, the trigger, the decision asked for, its deadline and a link to the case page (with `SECOPS_GATEWAY_HOSTNAME` set). They never carry evidence, model output, notes or anyone's email. Events:
 
 - `decision_needed`: a Log proposal, a Block or Roll back choice, or an expired rule waits for approval, with the time after which no decision counts as no.
 - `case_failed`: a case closed as `deploy_failed`, `proposal_invalid` or `error`, with the reason.

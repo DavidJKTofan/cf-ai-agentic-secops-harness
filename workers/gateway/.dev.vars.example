@@ -11,6 +11,8 @@ APPROVAL_KEY=
 # Comma-separated emails allowed to delete cases from the UI. Empty: nobody.
 # Locally, add the simulated Access identity (analyst@example.com) to try deleting.
 ADMINS=
-# Approver notifications: an https incoming-webhook URL (Slack, Google Chat, Mattermost,
-# or any endpoint that takes JSON with SECOPS_NOTIFY_FORMAT=json). Empty: none are sent.
+# Approver notifications: an https webhook URL. A Discord channel webhook
+# (https://discord.com/api/webhooks/<id>/<token>) gets Discord's format; Slack, Google
+# Chat and Mattermost get {"text": …}; anything else, SECOPS_NOTIFY_FORMAT=json.
+# Empty: none are sent.
 NOTIFY_WEBHOOK_URL=

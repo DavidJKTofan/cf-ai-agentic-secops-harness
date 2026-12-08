@@ -1,8 +1,11 @@
 // Approver notifications. The orchestrator queues them (it holds no secrets); this
-// consumer posts each one to the NOTIFY_WEBHOOK_URL secret: a Slack, Google Chat or
-// Mattermost incoming webhook (NOTIFY_FORMAT "text", the default, sends {"text": …}), or
-// any endpoint that takes the structured message (NOTIFY_FORMAT "json"), such as a SIEM,
-// an automation platform or a Teams workflow. The webhook URL is a secret and is never logged.
+// consumer posts each one to the NOTIFY_WEBHOOK_URL secret:
+// - a Discord webhook (recognized by its URL): {"content": …}, with mentions disabled;
+// - a Slack, Google Chat or Mattermost incoming webhook (NOTIFY_FORMAT "text", the
+//   default): {"text": …};
+// - any endpoint that takes the structured message (NOTIFY_FORMAT "json"), such as a SIEM
+//   or an automation platform.
+// The webhook URL is a secret and is never logged.
 import { NOTIFICATION_EVENTS, errorMessage, isUuid, log, notificationText, type HarnessNotification } from "@secops/shared";
 
 export interface NotifyEnv {
@@ -12,6 +15,9 @@ export interface NotifyEnv {
 }
 
 const TIMEOUT_MS = 10_000;
+/** Discord refuses message content over 2,000 characters. */
+const DISCORD_MAX_CONTENT = 2000;
+const DISCORD_HOSTS = new Set(["discord.com", "discordapp.com", "ptb.discord.com", "canary.discord.com"]);
 const RETRY_DELAY_SECONDS = 60;
 
 export type PostResult = "sent" | "skipped" | "retry" | "dropped";
@@ -23,10 +29,20 @@ export function caseUrl(env: NotifyEnv, caseId: string | undefined): string | nu
 	return caseId && isUuid(caseId) ? `https://${host}/cases/${caseId}` : `https://${host}/cases`;
 }
 
-/** The request body for the configured format. */
-export function webhookBody(env: NotifyEnv, n: HarnessNotification): string {
+/**
+ * A Discord channel webhook (/api/webhooks/<id>/<token>), which takes {"content": …}.
+ * Its /slack and /github variants take those services' formats, so they are not.
+ */
+export function isDiscordWebhook(url: URL): boolean {
+	return DISCORD_HOSTS.has(url.hostname) && /^\/api(\/v\d+)?\/webhooks\/\d+\/[\w-]+\/?$/.test(url.pathname);
+}
+
+/** The request body: Discord's format for a Discord webhook, otherwise NOTIFY_FORMAT. */
+export function webhookBody(env: NotifyEnv, n: HarnessNotification, webhook?: URL): string {
 	const url = caseUrl(env, n.caseId);
 	const text = notificationText(n, url);
+	// No @everyone, @here, role or user pings, whatever the text holds.
+	if (webhook && isDiscordWebhook(webhook)) return JSON.stringify({ content: text.slice(0, DISCORD_MAX_CONTENT), allowed_mentions: { parse: [] } });
 	return JSON.stringify(env.NOTIFY_FORMAT?.trim() === "json" ? { text, ...n, ...(url ? { url } : {}) } : { text });
 }
 
@@ -65,7 +81,7 @@ export async function postNotification(env: NotifyEnv, n: HarnessNotification, s
 		response = await send(url.toString(), {
 			method: "POST",
 			headers: { "Content-Type": "application/json" },
-			body: webhookBody(env, n),
+			body: webhookBody(env, n, url),
 			redirect: "manual",
 			signal: AbortSignal.timeout(TIMEOUT_MS),
 		});

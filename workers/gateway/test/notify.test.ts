@@ -1,7 +1,7 @@
 // Approver notifications: what is posted, where, and what happens when the webhook fails.
 import { describe, expect, it, vi } from "vitest";
 import type { HarnessNotification } from "@secops/shared";
-import { caseUrl, handleNotifications, parseNotification, postNotification, webhookBody, type NotifyEnv } from "../src/notify.ts";
+import { caseUrl, handleNotifications, isDiscordWebhook, parseNotification, postNotification, webhookBody, type NotifyEnv } from "../src/notify.ts";
 
 const CASE = "6f1c2c1e-6a4b-4c1e-9d55-0b9a4c1d2e3f";
 const ZONE = "2bb1a91e4cde44fe323f5bac5e84b569";
@@ -38,6 +38,31 @@ describe("message format", () => {
 	it("adds the structured fields in json format", () => {
 		const body = JSON.parse(webhookBody({ ...ENV, NOTIFY_FORMAT: "json" }, decision));
 		expect(body).toMatchObject({ event: "decision_needed", caseId: CASE, zoneId: ZONE, decision: "approve_log", url: `https://secops.example.com/cases/${CASE}` });
+	});
+
+	it("posts Discord's format to a Discord webhook, with mentions disabled, whatever NOTIFY_FORMAT says", () => {
+		const discord = new URL("https://discord.com/api/webhooks/123456789012345678/abc_DEF-123");
+		for (const format of ["text", "json"]) {
+			const body = JSON.parse(webhookBody({ ...ENV, NOTIFY_FORMAT: format }, decision, discord));
+			expect(body).toEqual({ content: expect.stringContaining(`https://secops.example.com/cases/${CASE}`), allowed_mentions: { parse: [] } });
+		}
+		const long = JSON.parse(webhookBody(ENV, { ...decision, event: "case_failed", outcome: "error", reason: "x".repeat(5000) }, discord));
+		expect(long.content.length).toBe(2000);
+	});
+
+	it("recognizes only Discord's own webhook URLs as Discord", () => {
+		expect(isDiscordWebhook(new URL("https://discord.com/api/webhooks/1/tok"))).toBe(true);
+		expect(isDiscordWebhook(new URL("https://discordapp.com/api/v10/webhooks/1/tok"))).toBe(true);
+		// The Slack-compatible endpoint takes {"text": …}.
+		expect(isDiscordWebhook(new URL("https://discord.com/api/webhooks/1/tok/slack"))).toBe(false);
+		expect(isDiscordWebhook(new URL("https://discord.com.evil.example/api/webhooks/1/tok"))).toBe(false);
+		expect(isDiscordWebhook(new URL(HOOK))).toBe(false);
+	});
+
+	it("treats Discord's 204 No Content as delivered", async () => {
+		const send = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) => new Response(null, { status: 204 }));
+		expect(await postNotification({ ...ENV, NOTIFY_WEBHOOK_URL: "https://discord.com/api/webhooks/1/tok" }, decision, send)).toBe("sent");
+		expect(JSON.parse(String(send.mock.calls[0]![1]!.body))).toHaveProperty("content");
 	});
 
 	it("has no link without a hostname, and never links an invalid case ID", () => {
