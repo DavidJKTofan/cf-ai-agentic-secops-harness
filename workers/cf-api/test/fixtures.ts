@@ -11,7 +11,7 @@ export const JA4 = "t13d1516h2_8daaf6152771_e5627efa2ab1";
 
 export const uuid = () => crypto.randomUUID();
 
-export function rateLimitBody(caseId: string, proposalId: string, action: "log" | "block" = "log", extra: Record<string, unknown> = {}) {
+export function rateLimitBody(caseId: string, proposalId: string, action: "log" | "block" | "managed_challenge" = "log", extra: Record<string, unknown> = {}) {
 	return JSON.stringify({
 		description: `[secops-harness] case ${caseId} – RL by JA4 on /api/`,
 		ref: `secops-${proposalId}`,

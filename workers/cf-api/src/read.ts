@@ -11,6 +11,7 @@ import {
 	isZeroWireUrl,
 	readTextCapped,
 	SECURITY_EVENT_DIMENSIONS,
+	SECURITY_EVENT_JOINT_GROUPS,
 	sha256Hex,
 	ZERO_WIRE_FEED_URL,
 	zeroWireSlug,
@@ -236,7 +237,10 @@ export async function securityEvents(ctx: ReadContext, q: SecurityEventsQuery): 
 	// No events at all comes back as no rows.
 	const total = typeof totalRows[0]?.count === "number" ? totalRows[0].count : 0;
 	const top = Object.fromEntries(SECURITY_EVENT_DIMENSIONS.map((d) => [d, groupRows(result.zone[d])])) as SecurityEventsBody["top"];
-	return ok(request, { total, top }, null, now);
+	const joint = Object.fromEntries(
+		Object.keys(SECURITY_EVENT_JOINT_GROUPS).map((name) => [name, groupRows(result.zone[`joint_${name}`])]),
+	) as SecurityEventsBody["joint"];
+	return ok(request, { total, top, joint }, null, now);
 }
 
 /**

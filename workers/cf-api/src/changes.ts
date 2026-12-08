@@ -17,6 +17,7 @@ import {
 	assertNoDrift,
 	assertNotExpired,
 	assertOwnership,
+	assertRuleCap,
 	covers,
 	findRule,
 	type RuleBody,
@@ -72,6 +73,7 @@ export async function dryRunChange(deps: ChangeDeps, change: RuleChange): Promis
 	if (change.ruleId === undefined && findRule(live, (r) => r.ref === body.ref)) {
 		throw new BrokerError(BROKER_ERROR_CODES.policy, `a rule with ref ${body.ref} already exists`);
 	}
+	assertRuleCap(change, live, deps.settings);
 	assertNoDrift(change, live);
 	await rulesetsRequest(deps.writeToken, change, { dryRun: true });
 	await deps.lock(change.zoneId).recordDryRun(await requestDigest(change));
@@ -106,6 +108,7 @@ export async function applyChange(deps: ChangeDeps, change: RuleChange, approval
 	if (deps.settings.mode === "dry_run") {
 		const live = await liveRuleset(deps, change);
 		assertOwnership(change, body, live, deps.settings);
+		assertRuleCap(change, live, deps.settings);
 		assertNoDrift(change, live);
 		return { dryRun: true, rehearsal: true };
 	}
@@ -139,6 +142,7 @@ export async function applyChange(deps: ChangeDeps, change: RuleChange, approval
 			const current = findRule(live, (r) => r.id === change.ruleId);
 			if (current && alreadyApplied(body, current)) return await record({ dryRun: false, version: String(live.version), ruleId: current.id });
 		}
+		assertRuleCap(change, live, deps.settings);
 		assertNoDrift(change, live);
 		const written = await rulesetsRequest(deps.writeToken, change, { dryRun: false });
 		outcome = await record({ dryRun: false, ...written });

@@ -10,6 +10,13 @@ export const CVE_ID = /^CVE-\d{4}-\d{4,7}$/;
 export const JA4 = /^[tqd][0-9a-z]{2}[di][0-9]{4}[0-9a-z]{2}_[0-9a-f]{12}_[0-9a-f]{12}$/;
 /** A URL path the harness may put in a rule: no quotes, spaces, backslashes or query strings. */
 export const SAFE_PATH = /^\/[A-Za-z0-9._~\-/]{0,200}$/;
+/**
+ * A SAFE_PATH that names one path exactly: no trailing slash (which the harness reads as a
+ * prefix) and no empty segments. "/" alone is the home page.
+ */
+export const EXACT_PATH = /^(?=.{1,201}$)(?:\/|(?:\/[A-Za-z0-9._~-]+)+)$/;
+/** A lowercase DNS hostname, as Cloudflare reports it in analytics (for example www.example.com). */
+export const HOSTNAME = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9-]{2,63}$/;
 export const ZERO_WIRE_PREFIX = "https://radar.cloudflare.com/zero-wire";
 /** Cloudflare docs link to briefings under /security/zero-wire/, which redirects to /zero-wire/. */
 const ZERO_WIRE_SECURITY_PREFIX = "https://radar.cloudflare.com/security/zero-wire";

@@ -1,15 +1,40 @@
 // Mitigated and logged security events in the case window: the true total, and the top
 // values of each dimension (action, rule, client, ASN, JA4, host and path) on its own.
-import type { SecurityEventDimension } from "@secops/shared";
-import { asGroupRows, fromRead, isWindowComplete, topBy, type Collector } from "./common.ts";
+// A second item holds the top combinations (host, path and JA4; host, path, rule and
+// action): template parameters must occur together in one of its rows.
+import type { SecurityEventDimension, SecurityEventsBody } from "@secops/shared";
+import { asGroupRows, fromRead, isWindowComplete, topBy, type Collector, type GroupRow } from "./common.ts";
 
 export const SECURITY_EVENTS_ID = "ev-security-events";
+export const SECURITY_EVENTS_JOINT_ID = "ev-security-events-joint";
 /** Rows per dimension the broker returns. */
 const TOP_N = 10;
 
+/** Short names for the joint rows, which are what specialists copy parameters from. */
+const JOINT_NAMES: Record<string, string> = {
+	clientRequestHTTPHost: "host",
+	clientRequestPath: "path",
+	ja4: "ja4",
+	ruleId: "ruleId",
+	action: "action",
+};
+
+/** Joint rows with every dimension present, renamed, with their share of the total. */
+function jointRows(rows: GroupRow[], total: number): Array<Record<string, string | number>> {
+	return rows
+		.filter((r) => Object.values(r.dimensions).every((v) => v !== null && v !== undefined && v !== ""))
+		.sort((a, b) => b.count - a.count)
+		.slice(0, TOP_N)
+		.map((r) => ({
+			...Object.fromEntries(Object.entries(r.dimensions).map(([d, v]) => [JOINT_NAMES[d] ?? d, String(v)])),
+			count: r.count,
+			share: total ? Math.round((r.count / total) * 1000) / 1000 : 0,
+		}));
+}
+
 export const securityEvents: Collector = {
 	name: "security-events",
-	fallbackIds: [SECURITY_EVENTS_ID],
+	fallbackIds: [SECURITY_EVENTS_ID, SECURITY_EVENTS_JOINT_ID],
 	source: "security_analytics",
 	appliesTo: () => true,
 	async collect(ctx) {
@@ -37,6 +62,20 @@ export const securityEvents: Collector = {
 					},
 				};
 			}),
+			fromRead(
+				SECURITY_EVENTS_JOINT_ID,
+				"security_analytics",
+				{ ...result, body: result.body ? { total: result.body.total, joint: result.body.joint } : null },
+				(body: Pick<SecurityEventsBody, "total" | "joint">) => {
+					const total = typeof body.total === "number" && body.total > 0 ? body.total : 0;
+					const hostPathJa4 = jointRows(asGroupRows(body.joint?.hostPathJa4), total);
+					const hostPathRule = jointRows(asGroupRows(body.joint?.hostPathRule), total);
+					return {
+						status: hostPathJa4.length + hostPathRule.length > 0 ? "match" : "no_match",
+						summary: { window, totalEvents: total, windowComplete: isWindowComplete(window.end, ctx.now), hostPathJa4, hostPathRule },
+					};
+				},
+			),
 		];
 	},
 };

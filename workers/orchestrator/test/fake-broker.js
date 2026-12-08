@@ -73,7 +73,16 @@ function read(request, body, sourceVersion = null) {
 
 const EVENT_DIMENSIONS = ["action", "source", "ruleId", "clientIP", "clientAsn", "clientCountryName", "clientRequestHTTPHost", "clientRequestPath", "ja4"];
 
-/** Turns scenario rows (all dimensions per row) into the broker's securityEvents body: the total and a top 10 per dimension. */
+/** The joint groupings, as in SECURITY_EVENT_JOINT_GROUPS. */
+const JOINT_GROUPS = {
+	hostPathJa4: ["clientRequestHTTPHost", "clientRequestPath", "ja4"],
+	hostPathRule: ["clientRequestHTTPHost", "clientRequestPath", "ruleId", "action"],
+};
+
+/**
+ * Turns scenario rows (all dimensions per row) into the broker's securityEvents body: the
+ * total, a top 10 per dimension, and a top 10 per joint grouping.
+ */
 function eventsBody(rows) {
 	const total = rows.reduce((sum, r) => sum + r.count, 0);
 	const top = {};
@@ -90,7 +99,22 @@ function eventsBody(rows) {
 			.slice(0, 10)
 			.map(([key, count]) => ({ count, dimensions: { [d]: JSON.parse(key) } }));
 	}
-	return { total, top };
+	const joint = {};
+	for (const [name, dims] of Object.entries(JOINT_GROUPS)) {
+		const counts = new Map();
+		for (const r of rows) {
+			const key = JSON.stringify(dims.map((d) => r.dimensions?.[d] ?? null));
+			counts.set(key, (counts.get(key) ?? 0) + r.count);
+		}
+		joint[name] = [...counts]
+			.sort((a, b) => b[1] - a[1])
+			.slice(0, 10)
+			.map(([key, count]) => {
+				const values = JSON.parse(key);
+				return { count, dimensions: Object.fromEntries(dims.map((d, i) => [d, values[i]])) };
+			});
+	}
+	return { total, top, joint };
 }
 
 /**

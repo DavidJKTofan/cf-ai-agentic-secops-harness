@@ -38,8 +38,14 @@ export interface RulesSummary {
 		enabled: boolean;
 		description: string;
 		harness: boolean;
-		/** Harness rules only: the rule's expression, so an identical rule is not proposed twice. */
+		/**
+		 * Harness rules: the rule's expression, so an identical rule is not proposed twice.
+		 * Execute rules: their expression, so T3 runs a managed rule exactly where the team's
+		 * own deployment does. Left out when longer than EXECUTE_EXPRESSION_MAX.
+		 */
 		expression?: string;
+		/** An execute rule's expression was too long to keep, so its scope is unknown. */
+		expressionOmitted?: true;
 		/** For execute rules: the managed ruleset they run. */
 		executes?: string;
 		/** For execute rules: rule IDs with an override. */
@@ -48,6 +54,9 @@ export interface RulesSummary {
 		skipsRuleIds?: string[];
 	}>;
 }
+
+/** Longest execute-rule expression kept in the summary; longer ones are marked omitted, never cut. */
+export const EXECUTE_EXPRESSION_MAX = 1024;
 
 const isHarnessRule = (r: LiveRule) => (r.description ?? "").startsWith(HARNESS_PREFIX) && (r.ref ?? "").startsWith("secops-");
 
@@ -73,6 +82,11 @@ export function summarizeRuleset(phase: RulesetPhase, ruleset: { id?: string; ve
 			description: String(truncate(r.description ?? "", 120)),
 			harness,
 			...(harness && r.expression ? { expression: String(truncate(r.expression, 1024)) } : {}),
+			...(!harness && r.action === "execute" && typeof r.expression === "string"
+				? r.expression.length <= EXECUTE_EXPRESSION_MAX
+					? { expression: r.expression }
+					: { expressionOmitted: true as const }
+				: {}),
 			...(r.action === "execute" && ap?.id ? { executes: ap.id, overriddenRuleIds: (ap.overrides?.rules ?? []).map((o) => String(o.id ?? "")) } : {}),
 			...(r.action === "skip" && ap?.rules ? { skipsRuleIds: Object.values(ap.rules).flat().map(String) } : {}),
 		};

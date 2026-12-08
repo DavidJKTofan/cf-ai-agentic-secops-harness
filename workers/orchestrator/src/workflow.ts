@@ -227,7 +227,7 @@ export class SecOpsCase extends WorkflowEntrypoint<Env, CaseParams> {
 					: `no recommended template is allowed (ALLOWED_TEMPLATES: ${settings.allowedTemplates.join(", ") || "none"})`;
 			return this.close(step, caseId, "no_action", reason);
 		}
-		const proposed = await step.do("propose", STORE_STEP, () => proposeLog(deps, params, finding, candidate, settings, Date.now()));
+		const proposed = await step.do("propose", STORE_STEP, () => proposeLog(deps, params, finding, candidate, settings, Date.now(), plan));
 		if (!proposed.ok) return this.close(step, caseId, proposed.kind === "nothing_to_do" ? "no_action" : "proposal_invalid", proposed.reason);
 		const logId = proposed.proposalId;
 		const dryRun = await step.do("dry run log", BROKER_STEP, (ctx) => dryRunProposal(deps, caseId, logId, attempts(ctx, BROKER_STEP)));
@@ -275,7 +275,7 @@ export class SecOpsCase extends WorkflowEntrypoint<Env, CaseParams> {
 		);
 		if (!result.ok) return this.close(step, caseId, result.rehearsal ? "no_action" : "deploy_failed", result.reason, undefined, { rehearsal: result.rehearsal });
 		return stage === "block"
-			? this.close(step, caseId, "block", "the rule now blocks")
+			? this.close(step, caseId, "block", "the rule left Log: it now blocks or challenges, as approved")
 			: this.close(step, caseId, "rollback", "the rule was disabled");
 	}
 

@@ -19,7 +19,8 @@ import { t1 } from "./templates/t1.ts";
 import { t2 } from "./templates/t2.ts";
 import { t3 } from "./templates/t3.ts";
 import { t4 } from "./templates/t4.ts";
-import { TemplateError, type TemplateRenderer } from "./templates/types.ts";
+import { TemplateError, type RateLimitSettings, type TemplateRenderer } from "./templates/types.ts";
+import { T1_DEFAULTS } from "./templates/t1.ts";
 
 export const RENDERERS: Record<TemplateId, TemplateRenderer> = {
 	T1_ratelimit_fingerprint_path: t1,
@@ -106,6 +107,10 @@ export interface BuildInput {
 	now: number;
 	ttlDays: number;
 	prefix: string;
+	/** The zone's plan, or null when it could not be read. */
+	plan?: ZonePlanBody | null;
+	/** T1's rate limit; T1_DEFAULTS when absent. */
+	t1?: RateLimitSettings;
 }
 
 /** The first-stage proposal: create one rule, in Log. */
@@ -121,6 +126,8 @@ export async function buildProposal(input: BuildInput): Promise<Proposal> {
 			parameters: input.candidate.parameters,
 			rules: input.rules!,
 			prefix: input.prefix,
+			plan: input.plan ?? null,
+			t1: input.t1 ?? T1_DEFAULTS,
 		});
 	} catch (err) {
 		if (err instanceof TemplateError || err instanceof ExpressionError) throw new ProposalError(err.message);
@@ -175,7 +182,10 @@ export interface NextStageInput {
 	impactNote?: string;
 }
 
-/** Block: the same rule, PATCHed to block. Null for templates without a second stage (T4). */
+/**
+ * Block stage: the same rule, PATCHed to enforce (block, or Managed Challenge for T2's bot
+ * score signal). Null for templates without a second stage (T4).
+ */
 export async function promotionOf(log: Proposal, input: NextStageInput): Promise<Proposal | null> {
 	const renderer = RENDERERS[log.template];
 	if (!renderer.promote) return null;
@@ -184,7 +194,8 @@ export async function promotionOf(log: Proposal, input: NextStageInput): Promise
 	if (rulesetId !== log.rulesetId) throw new ProposalError("the entry point ruleset changed since the Log stage");
 	requireLiveHarnessRule(input.rules!, log.appliedRuleId);
 	const logBody = withoutPosition(JSON.parse(log.body) as Record<string, unknown>);
-	const body = JSON.stringify(renderer.promote(logBody));
+	const promoted = renderer.promote(logBody, log.parameters);
+	const body = JSON.stringify(promoted);
 	return {
 		...log,
 		id: await proposalIdFor(log.caseId, "block"),
@@ -194,7 +205,7 @@ export async function promotionOf(log: Proposal, input: NextStageInput): Promise
 		body,
 		requestSha256: await requestDigest({ zoneId: log.zoneId, rulesetId, ruleId: log.appliedRuleId, baseVersion: version, body }),
 		previousJson: JSON.stringify(logBody),
-		expectedImpact: [renderer.promotedImpact ?? "Blocks matching requests.", input.impactNote].filter(Boolean).join(" "),
+		expectedImpact: [renderer.promotedImpact?.(promoted, log.parameters) ?? "Blocks matching requests.", input.impactNote].filter(Boolean).join(" "),
 		baselineVersion: version,
 		dryRunOk: false,
 		dryRunError: null,

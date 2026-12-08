@@ -5,9 +5,13 @@ import { describe, expect, it } from "vitest";
 import { HARNESS_PREFIX, requestDigest, type Finding, type Proposal, type TemplateCandidate } from "@secops/shared";
 import { assertAllowed } from "../../cf-api/src/policy.ts";
 import { RULES_SUMMARY_BUDGET, summarizeRuleset, type RulesSummary } from "../src/collect/rules.ts";
-import { pathExpr, quote } from "../src/propose/expression.ts";
+import { exactPathExpr, hostExpr, quote, tightPathExpr } from "../src/propose/expression.ts";
 import { ProposalError, buildProposal, chooseCandidate, promotionOf, proposalIdFor, rollbackOf, toChange } from "../src/propose/index.ts";
-import { CLOUDFLARE_MANAGED_RULESET, JA4, MANAGED_EXECUTE_RULE, MANAGED_RULE, PATH, RULESET_CUSTOM, RULESET_MANAGED, RULESET_RL, newZone } from "./helpers.ts";
+import { T1_AUTOMATED } from "../src/propose/templates/t1.ts";
+import { T4_ATTACK_GUARD } from "../src/propose/templates/t4.ts";
+import type { RateLimitSettings } from "../src/propose/templates/types.ts";
+import type { ZonePlanBody } from "@secops/shared";
+import { CLOUDFLARE_MANAGED_RULESET, HOST, JA4, MANAGED_EXECUTE_RULE, MANAGED_RULE, PATH, RULESET_CUSTOM, RULESET_MANAGED, RULESET_RL, newZone } from "./helpers.ts";
 
 const CASE = "6f1c2c1e-6a4b-4c1e-9d55-0b9a4c1d2e3f";
 const NOW = Date.parse("2026-12-01T12:00:00Z");
@@ -23,8 +27,18 @@ const rules = (phase: RulesSummary["phase"], rulesetId: string, extra: RulesSumm
 	rules: extra,
 });
 const MANAGED_RULES = rules("http_request_firewall_managed", RULESET_MANAGED, [
-	{ id: MANAGED_EXECUTE_RULE, ref: null, action: "execute", enabled: true, description: "Cloudflare Managed Ruleset", harness: false, executes: CLOUDFLARE_MANAGED_RULESET, overriddenRuleIds: [] },
+	{ id: MANAGED_EXECUTE_RULE, ref: null, action: "execute", enabled: true, description: "Cloudflare Managed Ruleset", harness: false, expression: "true", executes: CLOUDFLARE_MANAGED_RULESET, overriddenRuleIds: [] },
 ]);
+const OWASP = "4814384a9e5d4991b9815dcfc25d2f1f";
+/** The managed phase with the team's own execute rules replaced. */
+const managedWith = (...deployments: Array<Partial<NonNullable<RulesSummary["rules"]>[number]>>) =>
+	rules(
+		"http_request_firewall_managed",
+		RULESET_MANAGED,
+		deployments.map((d, i) => ({ ...MANAGED_RULES.rules![0]!, id: String(i + 1).padStart(32, "d"), ...d })),
+	);
+/** The path as T1 and T2 match it: case-insensitive, with or without a trailing slash. */
+const TIGHT = `lower(http.request.uri.path) in {"${PATH}" "${PATH}/"}`;
 
 const finding = (candidate: TemplateCandidate): Finding => ({
 	classification: "credential_attack",
@@ -36,13 +50,22 @@ const finding = (candidate: TemplateCandidate): Finding => ({
 	candidates: [candidate],
 });
 
-const T1: TemplateCandidate = { template: "T1_ratelimit_fingerprint_path", parameters: { path: PATH, fingerprint: JA4 }, specialist: "traffic" };
-const T2: TemplateCandidate = { template: "T2_custom_rule_path_signal", parameters: { path: "/api/", signal: "waf_attack_score" }, specialist: "traffic" };
+const T1: TemplateCandidate = { template: "T1_ratelimit_fingerprint_path", parameters: { host: HOST, path: PATH, fingerprint: JA4 }, specialist: "traffic" };
+const T2: TemplateCandidate = { template: "T2_custom_rule_path_signal", parameters: { host: HOST, path: "/api/", signal: "waf_attack" }, specialist: "traffic" };
 const T3: TemplateCandidate = { template: "T3_managed_rule_override", parameters: { managedRulesetId: CLOUDFLARE_MANAGED_RULESET, ruleId: MANAGED_RULE }, specialist: "exposure" };
-const T4: TemplateCandidate = { template: "T4_false_positive_exception", parameters: { path: PATH, managedRulesetId: CLOUDFLARE_MANAGED_RULESET, ruleId: MANAGED_RULE }, specialist: "configuration" };
+const T4: TemplateCandidate = {
+	template: "T4_false_positive_exception",
+	parameters: { host: HOST, path: PATH, managedRulesetId: CLOUDFLARE_MANAGED_RULESET, ruleId: MANAGED_RULE },
+	specialist: "configuration",
+};
 
-function build(candidate: TemplateCandidate, summary: RulesSummary | null, zoneId = newZone()) {
-	return buildProposal({ caseId: CASE, zoneId, candidate, finding: finding(candidate), rules: summary, now: NOW, ttlDays: 14, prefix: HARNESS_PREFIX });
+function build(
+	candidate: TemplateCandidate,
+	summary: RulesSummary | null,
+	zoneId = newZone(),
+	extra: { plan?: ZonePlanBody | null; t1?: RateLimitSettings } = {},
+) {
+	return buildProposal({ caseId: CASE, zoneId, candidate, finding: finding(candidate), rules: summary, now: NOW, ttlDays: 14, prefix: HARNESS_PREFIX, ...extra });
 }
 
 /** The proposal as the broker would see it after the Log rule was applied. */
@@ -57,19 +80,32 @@ const liveWith = (summary: RulesSummary, p: Proposal, overrides: Partial<NonNull
 });
 
 describe("expression building", () => {
-	it("quotes safe paths and picks prefix or exact matching", () => {
-		expect(pathExpr("/api/")).toBe('starts_with(http.request.uri.path, "/api/")');
-		expect(pathExpr("/api/login")).toBe('http.request.uri.path eq "/api/login"');
+	it("matches paths broadly for rules that tighten protection: any case, with or without a trailing slash", () => {
+		expect(tightPathExpr("/api/")).toBe('starts_with(lower(http.request.uri.path), "/api/")');
+		expect(tightPathExpr("/API/Login")).toBe('lower(http.request.uri.path) in {"/api/login" "/api/login/"}');
+	});
+
+	it("matches one exact path for rules that loosen protection, and refuses a prefix", () => {
+		expect(exactPathExpr("/API/Login")).toBe('http.request.uri.path eq "/API/Login"');
+		expect(exactPathExpr("/")).toBe('http.request.uri.path eq "/"');
+		expect(() => exactPathExpr("/api/")).toThrow(/is a prefix/);
+		expect(() => exactPathExpr("/a//b")).toThrow(/not allowed/);
+	});
+
+	it("scopes rules to one lowercase hostname", () => {
+		expect(hostExpr(HOST)).toBe(`http.host eq "${HOST}"`);
+		for (const bad of ["WWW.example.com", "example", 'a.com" or true', "*.example.com"]) expect(() => hostExpr(bad)).toThrow(/not allowed/);
 	});
 
 	it("matches the root path exactly, never as a prefix of every path on the zone", async () => {
-		expect(pathExpr("/")).toBe('http.request.uri.path eq "/"');
-		const root = await build({ ...T1, parameters: { path: "/", fingerprint: JA4 } }, rules("http_ratelimit", RULESET_RL));
-		expect(JSON.parse(root.body).expression).toBe(`(http.request.uri.path eq "/" and cf.bot_management.ja4 eq "${JA4}")`);
+		expect(tightPathExpr("/")).toBe('http.request.uri.path eq "/"');
+		const root = await build({ ...T1, parameters: { host: HOST, path: "/", fingerprint: JA4 } }, rules("http_ratelimit", RULESET_RL));
+		expect(JSON.parse(root.body).expression).toBe(`(http.host eq "${HOST}" and http.request.uri.path eq "/" and cf.bot_management.ja4 eq "${JA4}" and ${T1_AUTOMATED})`);
 	});
 
 	it.each(['/x" or true or "', "/x\\", "/a b", "/a\nb", "api", "/a?x=1", "/a)"])("refuses %j", (value) => {
-		expect(() => pathExpr(value)).toThrow(/not allowed in an expression/);
+		expect(() => tightPathExpr(value)).toThrow(/not allowed in an expression/);
+		expect(() => exactPathExpr(value)).toThrow(/not allowed in an expression/);
 	});
 
 	it("refuses a value that fails its format even if quotable", () => {
@@ -95,9 +131,10 @@ describe("buildProposal", () => {
 			expiresAt: "2026-12-15T12:00:00.000Z",
 		});
 		expect(JSON.parse(p.body)).toEqual({
-			description: `${HARNESS_PREFIX} case ${CASE} – rate limit JA4 ${JA4} on ${PATH}`,
+			description: `${HARNESS_PREFIX} case ${CASE} – rate limit JA4 ${JA4} on ${HOST}${PATH}`,
 			ref: `secops-${p.id}`,
-			expression: `(http.request.uri.path eq "${PATH}" and cf.bot_management.ja4 eq "${JA4}")`,
+			// Only likely automated requests are counted: people who share the JA4 never are.
+			expression: `(http.host eq "${HOST}" and ${TIGHT} and cf.bot_management.ja4 eq "${JA4}" and cf.bot_management.score lt 30 and not cf.bot_management.verified_bot)`,
 			action: "log",
 			ratelimit: { characteristics: ["cf.colo.id", "cf.bot_management.ja4"], period: 60, requests_per_period: 30, mitigation_timeout: 600 },
 		});
@@ -105,12 +142,21 @@ describe("buildProposal", () => {
 		expect(p.rationale).toContain("credential_attack");
 	});
 
+	it("takes T1's thresholds from settings", async () => {
+		const p = await build(T1, rules("http_ratelimit", RULESET_RL), newZone(), { t1: { requestsPerPeriod: 100, period: 120, mitigationTimeout: 3600 } });
+		expect(JSON.parse(p.body).ratelimit).toEqual({ characteristics: ["cf.colo.id", "cf.bot_management.ja4"], period: 120, requests_per_period: 100, mitigation_timeout: 3600 });
+		expect(p.expectedImpact).toContain("100 per 2 minutes");
+	});
+
 	it("renders T2 with a fixed fragment for each signal", async () => {
 		const attack = JSON.parse((await build(T2, rules("http_request_firewall_custom", RULESET_CUSTOM))).body);
-		expect(attack.expression).toBe('(starts_with(http.request.uri.path, "/api/") and cf.waf.score.class in {"attack" "likely_attack"})');
-		const bots = JSON.parse((await build({ ...T2, parameters: { path: "/api/", signal: "bot_score_low" } }, rules("http_request_firewall_custom", RULESET_CUSTOM))).body);
-		expect(bots.expression).toBe('(starts_with(http.request.uri.path, "/api/") and cf.bot_management.score lt 30 and not cf.bot_management.verified_bot)');
-		await expect(build({ ...T2, parameters: { path: "/api/", signal: "always" } }, rules("http_request_firewall_custom", RULESET_CUSTOM))).rejects.toThrow(ProposalError);
+		// Only the "attack" class: blocking likely_attack (21–50) on the score alone is not recommended.
+		expect(attack.expression).toBe(`(http.host eq "${HOST}" and starts_with(lower(http.request.uri.path), "/api/") and cf.waf.score.class eq "attack")`);
+		const bots = JSON.parse((await build({ ...T2, parameters: { host: HOST, path: "/api/", signal: "bot_score_low" } }, rules("http_request_firewall_custom", RULESET_CUSTOM))).body);
+		expect(bots.expression).toBe(
+			`(http.host eq "${HOST}" and starts_with(lower(http.request.uri.path), "/api/") and cf.bot_management.score lt 30 and not cf.bot_management.verified_bot and not cf.bot_management.static_resource)`,
+		);
+		await expect(build({ ...T2, parameters: { host: HOST, path: "/api/", signal: "always" } }, rules("http_request_firewall_custom", RULESET_CUSTOM))).rejects.toThrow(ProposalError);
 	});
 
 	it("renders T3 as a harness execute rule that runs one managed rule in Log", async () => {
@@ -120,6 +166,21 @@ describe("buildProposal", () => {
 			action: "execute",
 			action_parameters: { id: CLOUDFLARE_MANAGED_RULESET, overrides: { enabled: false, rules: [{ id: MANAGED_RULE, enabled: true, action: "log" }] } },
 		});
+	});
+
+	it("runs T3 exactly where the team's own deployments run the ruleset", async () => {
+		const one = JSON.parse((await build(T3, managedWith({ expression: 'http.host ne "legacy.example.com"' }))).body);
+		expect(one.expression).toBe('http.host ne "legacy.example.com"');
+		const two = managedWith({ expression: 'http.host eq "a.example.com"' }, { expression: 'http.host eq "b.example.com"' }, { expression: "true", enabled: false });
+		expect(JSON.parse((await build(T3, two)).body).expression).toBe('(http.host eq "a.example.com") or (http.host eq "b.example.com")');
+	});
+
+	it("refuses T3 for another managed ruleset, an overridden rule, or a scope it cannot see", async () => {
+		await expect(build({ ...T3, parameters: { managedRulesetId: OWASP, ruleId: MANAGED_RULE } }, managedWith({ executes: OWASP }))).rejects.toThrow(/Cloudflare Managed Ruleset/);
+		await expect(build(T3, managedWith({ overriddenRuleIds: [MANAGED_RULE] }))).rejects.toThrow(/already overrides managed rule/);
+		await expect(build(T3, managedWith({ expression: undefined, expressionOmitted: true }))).rejects.toThrow(/scope of your deployment/);
+		await expect(build(T3, managedWith({ expression: 'http.request.uri.query contains "token=[redacted]"' }))).rejects.toThrow(/scope of your deployment/);
+		await expect(build(T3, { ...MANAGED_RULES, ruleCount: 41 })).rejects.toThrow(/does not list every/);
 	});
 
 	it("refuses T3 when the managed ruleset is not deployed, or a harness rule already covers it", async () => {
@@ -134,12 +195,22 @@ describe("buildProposal", () => {
 	it("renders T4 as a logged skip placed before the managed ruleset's execute rule", async () => {
 		const body = JSON.parse((await build(T4, MANAGED_RULES)).body);
 		expect(body).toMatchObject({
-			expression: `(http.request.uri.path eq "${PATH}")`,
+			expression: `(http.host eq "${HOST}" and http.request.uri.path eq "${PATH}")`,
 			action: "skip",
 			action_parameters: { rules: { [CLOUDFLARE_MANAGED_RULESET]: [MANAGED_RULE] } },
 			logging: { enabled: true },
 			position: { before: MANAGED_EXECUTE_RULE },
 		});
+	});
+
+	it("keeps the managed rule for attacks where the plan has WAF attack score, and refuses a prefix path", async () => {
+		const expression = async (plan: ZonePlanBody | null) => JSON.parse((await build(T4, MANAGED_RULES, newZone(), { plan })).body).expression;
+		const guarded = `(http.host eq "${HOST}" and http.request.uri.path eq "${PATH}" and ${T4_ATTACK_GUARD})`;
+		expect(await expression({ plan: "enterprise", enterprise: true })).toBe(guarded);
+		expect(await expression({ plan: "business", enterprise: false })).toBe(guarded);
+		expect(await expression({ plan: "pro", enterprise: false })).not.toContain("cf.waf.score");
+		expect(await expression(null)).not.toContain("cf.waf.score");
+		await expect(build({ ...T4, parameters: { ...T4.parameters, path: "/api/" } }, MANAGED_RULES)).rejects.toThrow(/is a prefix/);
 	});
 
 	it("refuses to build without a checked entry point ruleset", async () => {
@@ -148,8 +219,9 @@ describe("buildProposal", () => {
 	});
 
 	it("re-checks parameter formats at render time", async () => {
-		await expect(build({ ...T1, parameters: { path: PATH, fingerprint: `${JA4}" or true` } }, rules("http_ratelimit", RULESET_RL))).rejects.toThrow(ProposalError);
-		await expect(build({ ...T1, parameters: { path: PATH, fingerprint: SAFE.ja4 } }, rules("http_ratelimit", RULESET_RL))).resolves.toBeTruthy();
+		await expect(build({ ...T1, parameters: { host: HOST, path: PATH, fingerprint: `${JA4}" or true` } }, rules("http_ratelimit", RULESET_RL))).rejects.toThrow(ProposalError);
+		await expect(build({ ...T1, parameters: { host: `${HOST}" or true`, path: PATH, fingerprint: JA4 } }, rules("http_ratelimit", RULESET_RL))).rejects.toThrow(ProposalError);
+		await expect(build({ ...T1, parameters: { host: HOST, path: PATH, fingerprint: SAFE.ja4 } }, rules("http_ratelimit", RULESET_RL))).resolves.toBeTruthy();
 	});
 });
 
@@ -191,6 +263,25 @@ describe("promotionOf and rollbackOf", () => {
 		expect(JSON.parse(block.body)).toEqual({ ...JSON.parse(log.body), action: "block" });
 		expect(block.previousJson).toBe(log.body);
 		expect(block.requestSha256).toBe(await requestDigest(toChange(block)));
+	});
+
+	it("promotes T2's bot score signal to Managed Challenge, and its attack signal to Block", async () => {
+		const custom = () => rules("http_request_firewall_custom", RULESET_CUSTOM);
+		const promote = async (signal: string) => {
+			const log = applied(await build({ ...T2, parameters: { host: HOST, path: "/api/", signal } }, custom()));
+			return (await promotionOf(log, { rules: liveWith(custom(), log), now: NOW }))!;
+		};
+		const bots = await promote("bot_score_low");
+		expect(JSON.parse(bots.body).action).toBe("managed_challenge");
+		expect(bots.expectedImpact).toMatch(/Managed Challenge.*API clients/);
+		expect(JSON.parse((await promote("waf_attack")).body).action).toBe("block");
+	});
+
+	it("promotes a Log rule from before the signals were renamed to Block, as before", async () => {
+		const log = applied(await build(T2, rules("http_request_firewall_custom", RULESET_CUSTOM)));
+		const legacy = { ...log, parameters: { ...log.parameters, signal: "waf_attack_score" } };
+		const block = (await promotionOf(legacy, { rules: liveWith(rules("http_request_firewall_custom", RULESET_CUSTOM), legacy), now: NOW }))!;
+		expect(JSON.parse(block.body).action).toBe("block");
 	});
 
 	it("promotes T3 by changing only the override action", async () => {
@@ -238,11 +329,12 @@ describe("promotionOf and rollbackOf", () => {
 });
 
 describe("broker contract: every rendered request passes the broker's static policy", () => {
-	const settings = (zoneId: string) => ({ managedZones: new Set([zoneId]), accountId: null, prefix: HARNESS_PREFIX, maxChangesPerHour: 3, mode: "apply" as const });
+	const settings = (zoneId: string) => ({ managedZones: new Set([zoneId]), accountId: null, prefix: HARNESS_PREFIX, maxChangesPerHour: 3, maxActiveRulesPerPhase: 10, mode: "apply" as const });
 
 	it.each([
 		["T1", T1, () => rules("http_ratelimit", RULESET_RL)],
 		["T2", T2, () => rules("http_request_firewall_custom", RULESET_CUSTOM)],
+		["T2 bot score", { ...T2, parameters: { ...T2.parameters, signal: "bot_score_low" } }, () => rules("http_request_firewall_custom", RULESET_CUSTOM)],
 		["T3", T3, () => MANAGED_RULES],
 		["T4", T4, () => MANAGED_RULES],
 	] as const)("%s: Log, Block and Rollback", async (_name, candidate, summary) => {

@@ -4,7 +4,7 @@
 // Field names follow the GraphQL Analytics schema for firewallEventsAdaptiveGroups and
 // httpRequestsAdaptiveGroups. If your plan lacks a field, the API returns an error and
 // the collector records the source as not_checked with that error as the reason.
-import { SECURITY_EVENT_DIMENSIONS } from "@secops/shared";
+import { SECURITY_EVENT_DIMENSIONS, SECURITY_EVENT_JOINT_GROUPS } from "@secops/shared";
 
 const EVENTS_FILTER = "filter: { datetime_geq: $start, datetime_leq: $end }";
 
@@ -12,7 +12,9 @@ const EVENTS_FILTER = "filter: { datetime_geq: $start, datetime_leq: $end }";
  * One request, several aliased groupings: the total with no dimensions (one row, the true
  * count), then the top values of each dimension on its own. Grouping by all dimensions at
  * once would return only the top combinations, so their sum would undercount the total
- * and skew every share.
+ * and skew every share. The joint groupings follow, aliased `joint_<name>`: the top
+ * combinations of a few dimensions together, so a template's parameters can be shown to
+ * occur in the same events.
  */
 export const SECURITY_EVENTS_QUERY = `query SecurityEvents($zoneTag: string, $start: Time, $end: Time, $limit: uint64!) {
   viewer {
@@ -25,6 +27,14 @@ ${SECURITY_EVENT_DIMENSIONS.map(
         count
         dimensions {
           ${d}
+        }
+      }`,
+).join("\n")}
+${Object.entries(SECURITY_EVENT_JOINT_GROUPS).map(
+	([name, dims]) => `      joint_${name}: firewallEventsAdaptiveGroups(limit: $limit, ${EVENTS_FILTER}, orderBy: [count_DESC]) {
+        count
+        dimensions {
+          ${dims.join("\n          ")}
         }
       }`,
 ).join("\n")}

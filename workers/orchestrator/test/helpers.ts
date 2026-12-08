@@ -21,6 +21,7 @@ import { rpc } from "./rpc.ts";
 
 export const JA4 = "t13d1516h2_8daaf6152771_e5627efa2ab1";
 export const PATH = "/api/login";
+export const HOST = "shop.example.com";
 export const CLOUDFLARE_MANAGED_RULESET = "efb7b8c949ac4650a09736fc376e9aee";
 export const MANAGED_RULE = "5de7edfa648c4d6891dc3e7f84534ffa";
 export const MANAGED_EXECUTE_RULE = "4".repeat(32);
@@ -107,7 +108,7 @@ export function attackEvents(): GroupRow[] {
 			clientIP: "203.0.113.7",
 			clientAsn: 64496,
 			clientCountryName: "US",
-			clientRequestHTTPHost: "shop.example.com",
+			clientRequestHTTPHost: HOST,
 			ruleId: "a".repeat(32),
 			source: "firewallCustom",
 			...dims,
@@ -127,13 +128,13 @@ export function t1Output(): string {
 			{
 				text: "1,150 of 1,190 events on /api/login come from one JA4 fingerprint.",
 				assertion: "present",
-				evidence_ids: ["ev-security-events"],
+				evidence_ids: ["ev-security-events", "ev-security-events-joint"],
 				confidence: "high",
 			},
 		],
 		classification: "credential_attack",
 		recommended_template: "T1_ratelimit_fingerprint_path",
-		parameters: { path: PATH, fingerprint: JA4 },
+		parameters: { host: HOST, path: PATH, fingerprint: JA4 },
 	});
 }
 

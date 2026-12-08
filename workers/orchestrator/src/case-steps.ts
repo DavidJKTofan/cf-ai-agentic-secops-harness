@@ -69,8 +69,9 @@ export async function proposeLog(
 	params: CaseParams,
 	finding: Finding,
 	candidate: TemplateCandidate,
-	settings: Pick<CaseSettings, "ruleTtlDays" | "prefix">,
+	settings: Pick<CaseSettings, "ruleTtlDays" | "prefix" | "t1">,
 	now: number,
+	plan: ZonePlanBody | null = null,
 ): Promise<ProposeResult> {
 	const phase = RENDERERS[candidate.template].phase;
 	try {
@@ -83,6 +84,8 @@ export async function proposeLog(
 			now,
 			ttlDays: settings.ruleTtlDays,
 			prefix: settings.prefix,
+			plan,
+			t1: settings.t1,
 		});
 		await insertProposal(deps.db, proposal);
 		await audit(deps.db, {
@@ -213,9 +216,11 @@ export async function prepareNextStages(
 	if (!log) throw new Error(`proposal ${logProposalId} not found`);
 	const rules = usableRules(await getItem(deps.db, caseId, 2, RULES_IDS[log.phase]));
 	const impact = await getItem(deps.db, caseId, 2, IMPACT_ID);
+	// T3's matches carry the managed rule's ID, which the team's own deployment logs under too.
+	const scope = log.template === "T3_managed_rule_override" ? " of the managed rule on the zone (your own deployment's included)" : "";
 	const impactNote =
 		impact && impact.status !== "not_checked"
-			? `Observed ${String(impact.summary.totalMatches ?? 0)} matches since the rule was deployed.`
+			? `Observed ${String(impact.summary.totalMatches ?? 0)} matches${scope} since the rule was deployed.`
 			: "Matches since the rule was deployed were not checked.";
 	const notes: string[] = [];
 	let block: string | null = null;

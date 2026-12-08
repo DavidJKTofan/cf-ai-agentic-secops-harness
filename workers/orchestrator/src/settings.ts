@@ -2,6 +2,8 @@
 // every later step (and every replay) sees the same values. Invalid values fail that
 // step loudly instead of surfacing later at step.sleep() or waitForEvent().
 import { HARNESS_PREFIX, TEMPLATE_IDS, parseDuration, type DurationString, type TemplateId } from "@secops/shared";
+import { T1_DEFAULTS } from "./propose/templates/t1.ts";
+import type { RateLimitSettings } from "./propose/templates/types.ts";
 
 export interface CaseSettings {
 	proposalsEnabled: boolean;
@@ -17,6 +19,8 @@ export interface CaseSettings {
 	/** `reasoning_effort` for reasoning models; "" leaves the model's default. */
 	aiReasoningEffort: string;
 	prefix: string;
+	/** T1's rate limit: requests per period, the period and the mitigation timeout. */
+	t1: RateLimitSettings;
 }
 
 export interface CaseEnvVars {
@@ -30,9 +34,36 @@ export interface CaseEnvVars {
 	AI_GATEWAY_ID?: string;
 	AI_MODEL?: string;
 	AI_REASONING_EFFORT?: string;
+	T1_REQUESTS?: string;
+	T1_PERIOD?: string;
+	T1_TIMEOUT?: string;
 }
 
 const DAY_MS = 86_400_000;
+
+/**
+ * Counting periods and mitigation timeouts rate limiting rules accept, in seconds
+ * (https://developers.cloudflare.com/waf/rate-limiting-rules/#availability). Not every
+ * value is available on every plan; the dry run refuses one the zone cannot use.
+ */
+export const RATE_LIMIT_PERIODS = [10, 15, 20, 30, 40, 45, 60, 90, 120, 180, 240, 300, 480, 600, 900, 1200, 1800, 2400, 3600, 65535, 86400] as const;
+
+function readT1(env: CaseEnvVars): RateLimitSettings {
+	const int = (raw: string | undefined, fallback: number) => {
+		const text = raw?.trim() ?? "";
+		return text === "" ? fallback : /^\d+$/.test(text) ? Number.parseInt(text, 10) : Number.NaN;
+	};
+	const requestsPerPeriod = int(env.T1_REQUESTS, T1_DEFAULTS.requestsPerPeriod);
+	const period = int(env.T1_PERIOD, T1_DEFAULTS.period);
+	const mitigationTimeout = int(env.T1_TIMEOUT, T1_DEFAULTS.mitigationTimeout);
+	if (!Number.isInteger(requestsPerPeriod) || requestsPerPeriod < 1 || requestsPerPeriod > 1_000_000) {
+		throw new Error("T1_REQUESTS must be a whole number of requests between 1 and 1000000");
+	}
+	const allowed = RATE_LIMIT_PERIODS as readonly number[];
+	if (!allowed.includes(period)) throw new Error(`T1_PERIOD must be one of these numbers of seconds: ${RATE_LIMIT_PERIODS.join(", ")}`);
+	if (!allowed.includes(mitigationTimeout)) throw new Error(`T1_TIMEOUT must be one of these numbers of seconds: ${RATE_LIMIT_PERIODS.join(", ")}`);
+	return { requestsPerPeriod, period, mitigationTimeout };
+}
 // The levels and aliases Workers AI reasoning models accept; each model maps the ones it lacks.
 const REASONING_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 
@@ -55,6 +86,7 @@ export function readCaseSettings(env: CaseEnvVars): CaseSettings {
 	// The broker keeps a dry run for 7 days; an approval after that could never be applied.
 	if (approvalTimeout.ms > 7 * DAY_MS) throw new Error("APPROVAL_TIMEOUT must be at most 7 days");
 	if (promotionTimeout.ms > 7 * DAY_MS) throw new Error("PROMOTION_TIMEOUT must be at most 7 days");
+	const t1 = readT1(env);
 	const reasoningEffort = env.AI_REASONING_EFFORT?.trim() ?? "";
 	if (reasoningEffort && !REASONING_EFFORTS.includes(reasoningEffort)) {
 		throw new Error(`AI_REASONING_EFFORT must be empty or one of: ${REASONING_EFFORTS.join(", ")}`);
@@ -73,6 +105,7 @@ export function readCaseSettings(env: CaseEnvVars): CaseSettings {
 		aiModel: env.AI_MODEL?.trim() || "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
 		aiReasoningEffort: reasoningEffort,
 		prefix: HARNESS_PREFIX,
+		t1,
 	};
 }
 

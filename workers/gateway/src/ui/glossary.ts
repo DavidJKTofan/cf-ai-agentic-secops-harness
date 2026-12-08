@@ -60,6 +60,11 @@ const SECTIONS: Section[] = [
 				body: html`<p>Security events in the window from Security Analytics (GraphQL <code>firewallEventsAdaptiveGroups</code>): the true total, and the top values of each dimension on its own (action, source, rule ID, client IP, ASN, country, host, path, JA4). Shares are taken against the total. One request can produce several events. ${ext(`${DOCS}/waf/analytics/security-analytics/`, "Security Analytics docs")}</p>`,
 			},
 			{
+				id: "ev-security-events-joint",
+				term: "ev-security-events-joint",
+				body: html`<p>The same security events, as the top combinations of a few dimensions seen together: host, path and JA4 (<code>hostPathJa4</code>), and host, path, rule ID and action (<code>hostPathRule</code>). A template's parameters must come from one row of it: separate top lists show that a JA4 and a path were each common, not that the JA4 was seen on that path.</p>`,
+			},
+			{
 				id: "ev-traffic-baseline",
 				term: "ev-traffic-baseline",
 				body: html`<p>Seven days of end-user (eyeball) HTTP requests ending with the case window, from GraphQL <code>httpRequestsAdaptiveGroups</code>: the true total of requests, requests by status class (2xx, 4xx, 5xx) and the top paths with their 4xx and 5xx ratios. It shows what normal looks like and which paths fail. Status classes and paths come from the top 100 path-and-status groups; their shares are taken against the total, and the requests in those groups are reported apart, never as the total. It counts requests, not security events. ${ext(`${DOCS}/analytics/graphql-api/`, "GraphQL Analytics docs")}</p>`,
@@ -69,7 +74,7 @@ const SECTIONS: Section[] = [
 			{ id: "ev-threat-events", term: "ev-threat-events", body: html`<p>Cloudforce One threat events dated in the window. They are global context (actors, campaigns), not events against this zone. <code>mayHaveMore</code> means the page limit was reached. ${ext(`${DOCS}/security-center/cloudforce-one/`, "Cloudforce One docs")}</p>` },
 			{ id: "ev-zero-wire", term: "ev-zero-wire", body: html`<p>The Zero Wire briefing as fetched: CVE, affected technology, assessment prompt and the WAF managed rules it names. Untrusted text.</p>` },
 			{ id: "ev-zero-wire-rules", term: "ev-zero-wire-rules", body: html`<p>The briefing's managed-rule names matched, in code, to rule IDs in the managed rulesets the zone deploys, with each rule's default action and whether the zone overrides it. Not checked when the briefing names no rule.</p>` },
-			{ id: "ev-impact", term: "ev-impact", body: html`<p>What a harness rule matched while it ran in Log, collected after the observation window. It decides between Block and roll back.</p>` },
+			{ id: "ev-impact", term: "ev-impact", body: html`<p>What a harness rule matched while it ran in Log, collected after the observation window. It decides between Block and roll back. For T3 it counts every match of the managed rule on the zone, the team's own deployment included.</p>` },
 		],
 	},
 	{
@@ -77,7 +82,7 @@ const SECTIONS: Section[] = [
 		title: "Analysis",
 		terms: [
 			{ id: "specialist", term: "Specialist", body: html`<p>One model call with a narrow brief that reads only its own evidence sources: <strong>traffic</strong> (security events, baseline), <strong>configuration</strong> (rules, events), <strong>intelligence</strong> (intel, threat events) and <strong>exposure</strong> (Zero Wire cases only). The model gets no tools and never sees who opened the case.</p>` },
-			{ id: "claim", term: "Claim", body: html`<p>A statement a specialist makes, citing evidence IDs. Code validates every claim: a "present" claim must cite a <em>match</em> item, an "absent" claim only <em>absence_supported</em> items, and every parameter must be copied exactly from cited evidence. Claims that fail are dropped, with the reason shown.</p>` },
+			{ id: "claim", term: "Claim", body: html`<p>A statement a specialist makes, citing evidence IDs. Code validates every claim: a "present" claim must cite a <em>match</em> item, an "absent" claim only <em>absence_supported</em> items, and every parameter must be copied exactly from cited evidence, and parameters that belong together (host, path and JA4, say) from one row of it. Claims that fail are dropped, with the reason shown.</p>` },
 			{ id: "classification", term: "Classification", body: html`<p>The finding's label, chosen by code from the specialists' validated outputs, attacks first: exploit_attempt, credential_attack, api_abuse, automated_scanning, false_positive, benign_automation, insufficient_evidence.</p>` },
 			{ id: "insufficient-evidence", term: "insufficient_evidence", body: html`<p>As a classification: the evidence did not support any attack pattern. As an outcome: no claim survived validation. Neither means the zone is safe.</p>` },
 			{ id: "synthesis", term: "Synthesis", body: html`<p>Deterministic code, not a model, that merges validated claims into one finding and orders template candidates from narrowest to broadest.</p>` },
@@ -89,9 +94,9 @@ const SECTIONS: Section[] = [
 		id: "changes",
 		title: "Proposals and approvals",
 		terms: [
-			{ id: "template", term: "Template (T1–T4)", body: html`<p>The only rule shapes the harness can propose. <strong>T1</strong>: rate limit by JA4 on one path. <strong>T2</strong>: custom rule for one path and one signal. <strong>T3</strong>: run one managed rule in Log, then Block. <strong>T4</strong>: skip one managed rule on one path (false positive). Only templates in <code>ALLOWED_TEMPLATES</code> are proposed.</p>` },
+			{ id: "template", term: "Template (T1–T4)", body: html`<p>The only rule shapes the harness can propose. <strong>T1</strong>: rate limit likely automated requests from one JA4 on one host and path. <strong>T2</strong>: custom rule for one host and path and one signal (WAF attack score class attack, or a low bot score). <strong>T3</strong>: run one Cloudflare Managed Ruleset rule in Log, then Block, where the zone already runs that ruleset. <strong>T4</strong>: skip one managed rule on one host and exact path (false positive). Only templates in <code>ALLOWED_TEMPLATES</code> are proposed.</p>` },
 			{ id: "dry-run", term: "Dry run", body: html`<p>The Rulesets API validates the exact request without deploying it. A proposal that fails dry run cannot be approved. ${ext(`${DOCS}/ruleset-engine/rulesets-api/dry-run/`, "Dry run docs")}</p>` },
-			{ id: "stages", term: "Log → Block / Roll back", body: html`<p>Every new rule starts in Log. After the observation window a person chooses to promote it to Block or roll it back. Each step needs its own signed approval.</p>` },
+			{ id: "stages", term: "Log → Block / Roll back", body: html`<p>Every new rule starts in Log. After the observation window a person chooses to promote it or roll it back. Promotion blocks, except for T2's bot score signal, which gets a Managed Challenge so a person wrongly scored can still pass. Each step needs its own signed approval.</p>` },
 			{ id: "four-eyes", term: "Four-eyes", body: html`<p>On by default: whoever opened a case may reject its proposals but not approve them.</p>` },
 			{ id: "request-sha256", term: "Request SHA-256", body: html`<p>The hash of the exact request body. The approval signature covers it, and the broker refuses any request whose hash differs from what was approved.</p>` },
 		],

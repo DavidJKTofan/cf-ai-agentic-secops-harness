@@ -31,6 +31,18 @@ export function evidenceValues(summary: unknown, out = new Set<string>(), depth 
 	return out;
 }
 
+/**
+ * Whether one row of `summary` (an object at any depth) holds every value in `values`
+ * among its own fields. This is how parameters are shown to occur together.
+ */
+export function hasRowWith(summary: unknown, values: readonly string[], depth = 0): boolean {
+	if (depth > 16 || !summary || typeof summary !== "object") return false;
+	if (Array.isArray(summary)) return summary.some((v) => hasRowWith(v, values, depth + 1));
+	const own = Object.values(summary).filter((v) => typeof v === "string" || typeof v === "number").map(String);
+	if (values.every((v) => own.includes(v))) return true;
+	return Object.values(summary).some((v) => hasRowWith(v, values, depth + 1));
+}
+
 function checkClaim(candidate: unknown, byId: Map<string, ManifestEntry>): { claim: Claim } | { reason: string } {
 	const parsed = ClaimSchema.safeParse(candidate);
 	if (!parsed.success) return { reason: "malformed claim" };
@@ -108,6 +120,14 @@ export function validateOutput(input: ValidateInput): ValidatedAnalysis {
 	for (const [name, spec] of Object.entries(CATALOG[template].parameters)) {
 		if (spec.kind === "evidence" && !citedValues.has(parameters[name] ?? "")) {
 			return reject(`parameter ${name} does not appear in the cited evidence`);
+		}
+	}
+	const together = CATALOG[template].together;
+	if (together) {
+		const values = together.map((name) => parameters[name] ?? "");
+		const cited = new Set(claims.flatMap((c) => c.evidence_ids));
+		if (![...cited].some((id) => hasRowWith(byId.get(id)?.summary, values))) {
+			return reject(`parameters ${together.join(", ")} do not occur together in one row of the cited evidence`);
 		}
 	}
 	return { ...analysis, recommendedTemplate: template, parameters };

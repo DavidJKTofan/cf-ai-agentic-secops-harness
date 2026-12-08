@@ -77,6 +77,9 @@ describe("GraphQL reads", () => {
 							total: [{ count: 5000 }],
 							action: [{ count: 4000, dimensions: { action: "block" } }],
 							clientIP: [{ count: 12, dimensions: { clientIP: "203.0.113.7" } }, { count: "bad" }],
+							joint_hostPathJa4: [
+								{ count: 900, dimensions: { clientRequestHTTPHost: "shop.example.com", clientRequestPath: "/api/login", ja4: "t13d1516h2_8daaf6152771_e5627efa2ab1" } },
+							],
 						},
 					],
 				},
@@ -93,6 +96,13 @@ describe("GraphQL reads", () => {
 		const call = api.graphqlCalls[0]!;
 		expect(call.query).toMatch(/total: firewallEventsAdaptiveGroups\(limit: 1,/);
 		expect(call.query).toMatch(/ja4: firewallEventsAdaptiveGroups\(limit: \$limit,/);
+		// Joint groupings: the top combinations, so parameters can be shown to occur together.
+		expect(call.query).toMatch(/joint_hostPathJa4: firewallEventsAdaptiveGroups\(limit: \$limit,[\s\S]*?dimensions \{\s*clientRequestHTTPHost\s*clientRequestPath\s*ja4\s*\}/);
+		expect(call.query).toMatch(/joint_hostPathRule: firewallEventsAdaptiveGroups\(limit: \$limit,[\s\S]*?dimensions \{\s*clientRequestHTTPHost\s*clientRequestPath\s*ruleId\s*action\s*\}/);
+		expect(result.body!.joint).toEqual({
+			hostPathJa4: [{ count: 900, dimensions: { clientRequestHTTPHost: "shop.example.com", clientRequestPath: "/api/login", ja4: "t13d1516h2_8daaf6152771_e5627efa2ab1" } }],
+			hostPathRule: [],
+		});
 		expect(call.variables).toEqual({
 			zoneTag: ZONES[0],
 			start: new Date(window.start).toISOString(),

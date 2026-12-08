@@ -36,6 +36,8 @@ export default defineConfig({
 			// Must match HARNESS_PREFIX in @secops/shared (checked by test/architecture).
 			HARNESS_PREFIX: bindings.text("[secops-harness]"),
 			MAX_CHANGES_PER_ZONE_PER_HOUR: bindings.text(setting("SECOPS_MAX_CHANGES_PER_ZONE_PER_HOUR", "3")),
+			// Enabled harness rules allowed at once per phase and zone (at most 50); a new rule beyond it is refused.
+			MAX_ACTIVE_RULES_PER_PHASE: bindings.text(setting("SECOPS_MAX_ACTIVE_RULES_PER_PHASE", "10")),
 			// read_only → dry_run → apply. Anything else is treated as read_only.
 			BROKER_MODE: bindings.text(setting("SECOPS_BROKER_MODE", "read_only")),
 			CF_READ_TOKEN: bindings.secret(),
