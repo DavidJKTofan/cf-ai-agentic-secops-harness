@@ -86,7 +86,7 @@ export async function caseView(overrides: Partial<CaseView> = {}, proposalOverri
 		template: "T1_ratelimit_fingerprint_path",
 		parameters: { path: "/api/login", fingerprint: JA4 },
 		body,
-		requestSha256: await requestDigest({ zoneId, rulesetId, body }),
+		requestSha256: await requestDigest({ zoneId, rulesetId, baseVersion: "7", body }),
 		previousJson: null,
 		rationale: "1,150 of 1,190 events on /api/login come from one JA4 fingerprint.",
 		evidenceIds: ["ev-security-events"],

@@ -193,7 +193,7 @@ describe("zone lock, drift and budget", () => {
 		const other = uuid();
 		expect(await lockFor(zone).acquire(other, 60_000)).toBe(true);
 
-		await expect(broker.apply(change, approval)).rejects.toThrow(/\[E_BUSY\].*busy with another case/);
+		await expect(broker.apply(change, approval)).rejects.toThrow(/\[E_BUSY\].*busy with another change/);
 		expect(api.persistedWrites).toHaveLength(0);
 
 		expect(await lockFor(zone).release(other)).toBe(true);
@@ -240,12 +240,11 @@ describe("zone lock, drift and budget", () => {
 });
 
 describe("promotion and rollback", () => {
-	it("promotes a harness rule to Block, then a rollback restores exactly the previous JSON", async () => {
+	it("promotes a harness rule to Block, then a rollback disables exactly that rule", async () => {
 		const zone = ZONES[5]!;
 		const create = createChange(zone);
 		const created = await broker.apply(create, await dryRunAndApprove(create));
 		const ruleset = api.rulesets.get(`${zone}:http_ratelimit`)!;
-		const { id: _id, ...previous } = ruleset.rules.find((r) => r.id === created.ruleId)!;
 
 		const promote: RuleChange = {
 			...create,
@@ -258,17 +257,18 @@ describe("promotion and rollback", () => {
 		const promoted = await broker.apply(promote, await dryRunAndApprove(promote));
 		expect(ruleset.rules.find((r) => r.id === created.ruleId)!.action).toBe("block");
 
+		const { id: _id, ...promotedRule } = ruleset.rules.find((r) => r.id === created.ruleId)!;
 		const rollback: RuleChange = {
 			...promote,
 			proposalId: uuid(),
 			stage: "rollback",
 			baseVersion: promoted.version!,
-			body: JSON.stringify(previous),
+			body: JSON.stringify({ ...JSON.parse(promote.body), enabled: false }),
 		};
 		await broker.apply(rollback, await dryRunAndApprove(rollback));
 
-		const { id: _after, ...restored } = ruleset.rules.find((r) => r.id === created.ruleId)!;
-		expect(restored).toEqual(previous);
+		const { id: _after, ...disabled } = ruleset.rules.find((r) => r.id === created.ruleId)!;
+		expect(disabled).toEqual({ ...promotedRule, enabled: false });
 		expect(api.writes.filter((w) => w.method === "PATCH" && !w.dryRun).map((w) => w.body)).toEqual([promote.body, rollback.body]);
 	});
 
@@ -286,9 +286,6 @@ describe("promotion and rollback", () => {
 			body: rateLimitBody(create.caseId, create.proposalId, "block"),
 		};
 		const approval = await dryRunAndApprove(promote);
-		// Another PATCH, approved on the same version, whose body will not be on the live rule.
-		const other: RuleChange = { ...promote, proposalId: uuid(), body: rateLimitBody(create.caseId, create.proposalId, "log") };
-		const otherApproval = await dryRunAndApprove(other);
 		// Simulate the lost response: the PATCH landed (new version), but nothing was recorded.
 		const rule = ruleset.rules.find((r) => r.id === created.ruleId)!;
 		Object.assign(rule, JSON.parse(promote.body), { last_updated: new Date().toISOString() });
@@ -297,8 +294,48 @@ describe("promotion and rollback", () => {
 		const result = await broker.apply(promote, approval);
 		expect(result).toEqual({ dryRun: false, version: ruleset.version, ruleId: created.ruleId });
 		expect(api.persistedWrites.filter((w) => w.method === "PATCH")).toHaveLength(0);
-		// A PATCH whose body is not on the live rule still fails on drift.
-		await expect(broker.apply(other, otherApproval)).rejects.toThrow(/\[E_DRIFT\]/);
+	});
+
+	it("refuses a promotion after unrelated drift, but still lets a rollback disable the rule", async () => {
+		const zone = ZONES[8]!;
+		const create = createChange(zone);
+		const created = await broker.apply(create, await dryRunAndApprove(create));
+		const ruleset = api.rulesets.get(`${zone}:http_ratelimit`)!;
+		const next = { ...create, ruleId: created.ruleId, baseVersion: created.version! };
+		const promote: RuleChange = { ...next, proposalId: uuid(), stage: "block", body: rateLimitBody(create.caseId, create.proposalId, "block") };
+		const rollback: RuleChange = { ...next, proposalId: uuid(), stage: "rollback", body: rateLimitBody(create.caseId, create.proposalId, "log", { enabled: false }) };
+		const promoteApproval = await dryRunAndApprove(promote);
+		const rollbackApproval = await dryRunAndApprove(rollback);
+		// Someone edits another rule in the same ruleset while the case waits for a decision.
+		ruleset.rules.push({ id: "f".repeat(32), ref: "team-rule", description: "Team rule", action: "block" });
+		ruleset.version = String(Number(ruleset.version) + 1);
+
+		await expect(broker.apply(promote, promoteApproval)).rejects.toThrow(/\[E_DRIFT\]/);
+		await expect(broker.apply(rollback, rollbackApproval)).resolves.toMatchObject({ dryRun: false });
+		expect(ruleset.rules.find((r) => r.id === created.ruleId)!.enabled).toBe(false);
+	});
+
+	it.each([
+		["widens the expression", { expression: 'starts_with(http.request.uri.path, "/")' }, /keep the rule's expression/],
+		["changes the rate limit", { ratelimit: { characteristics: ["cf.colo.id", "cf.bot_management.ja4"], period: 60, requests_per_period: 1, mitigation_timeout: 600 } }, /keep the rule's rate limit/],
+		["rewrites the description", { description: "[secops-harness] something else" }, /description|case ID/],
+	])("refuses a promotion that %s", async (_label, patch, message) => {
+		const zone = ZONES[9]!;
+		const create = createChange(zone);
+		const created = await broker.apply(create, await dryRunAndApprove(create));
+		const body = JSON.stringify({ ...JSON.parse(rateLimitBody(create.caseId, create.proposalId, "block")), ...patch });
+		const promote: RuleChange = { ...create, proposalId: uuid(), stage: "block", ruleId: created.ruleId, baseVersion: created.version!, body };
+		await expect(broker.dryRun(promote)).rejects.toThrow(message);
+		expect(api.persistedWrites.filter((w) => w.method === "PATCH")).toHaveLength(0);
+	});
+
+	it("refuses a rollback that changes more than disabling the rule", async () => {
+		const zone = ZONES[8]!;
+		const create = createChange(zone);
+		const created = await broker.apply(create, await dryRunAndApprove(create));
+		const body = JSON.stringify({ ...JSON.parse(create.body), expression: "true", enabled: false });
+		const rollback: RuleChange = { ...create, proposalId: uuid(), stage: "rollback", ruleId: created.ruleId, baseVersion: created.version!, body };
+		await expect(broker.dryRun(rollback)).rejects.toThrow(/keep the rule's expression/);
 	});
 
 	it("refuses a rollback body that would block", async () => {
@@ -328,12 +365,34 @@ describe("broker modes", () => {
 		expect(api.writes).toHaveLength(0);
 	});
 
-	it("dry_run allows dry runs but refuses writes", async () => {
+	it("dry_run allows dry runs, and apply() rehearses: every check, no write", async () => {
 		const change = createChange(ZONES[6]!);
 		await expect(dryRunChange(deps("dry_run"), change)).resolves.toEqual({ dryRun: true });
-		await expect(applyChange(deps("dry_run"), change, await approve(change))).rejects.toThrow(/apply is disabled/);
+		await expect(applyChange(deps("dry_run"), change, await approve(change))).resolves.toEqual({ dryRun: true, rehearsal: true });
 		expect(api.persistedWrites).toHaveLength(0);
 		expect(await lockFor(ZONES[6]!).hasDryRun(await requestDigest(change))).toBe(true);
+		expect(await lockFor(ZONES[6]!).holder(), "a rehearsal takes no lock").toBeNull();
+	});
+
+	it("a rehearsal still refuses a bad signature, a changed request and a request without a dry run", async () => {
+		const change = createChange(ZONES[6]!);
+		await dryRunChange(deps("dry_run"), change);
+		await expect(applyChange(deps("dry_run"), change, { ...(await approve(change)), sig: "0".repeat(64) })).rejects.toThrow(/invalid signature/);
+		await expect(applyChange(deps("dry_run"), change, await approve(change, { key: "another-key-0123456789abcdef0123456789" }))).rejects.toThrow(
+			/invalid signature/,
+		);
+		const moved = { ...change, baseVersion: "8" };
+		await expect(applyChange(deps("dry_run"), moved, await approve(change))).rejects.toThrow(/differs from the approved request/);
+		const fresh = createChange(ZONES[6]!);
+		await expect(applyChange(deps("dry_run"), fresh, await approve(fresh))).rejects.toThrow(/has not passed a dry run/);
+		expect(api.persistedWrites).toHaveLength(0);
+	});
+
+	it("refuses a dry run that returned a result instead of null", async () => {
+		api.dryRunReturnsResult = true;
+		const change = createChange(ZONES[6]!);
+		await expect(dryRunChange(deps("dry_run"), change)).rejects.toThrow(/\[E_UPSTREAM\].*returned a result instead of null/);
+		expect(await lockFor(ZONES[6]!).hasDryRun(await requestDigest(change))).toBe(false);
 	});
 
 	it("falls back to read_only for an unknown mode", () => {

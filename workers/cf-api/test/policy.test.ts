@@ -54,6 +54,14 @@ describe("rule body shape", () => {
 		expect(() => parseBody("[]")).toThrow(/JSON object/);
 	});
 
+	it("rejects duplicate keys and any non-canonical JSON", () => {
+		const base = createChange(zone);
+		const duplicate = base.body.replace(/}$/, ',"action":"block"}');
+		expect(() => parseBody(duplicate)).toThrow(/canonical JSON/);
+		expect(() => parseBody(JSON.stringify(JSON.parse(base.body), null, 1))).toThrow(/canonical JSON/);
+		expect(() => parseBody(base.body)).not.toThrow();
+	});
+
 	it("keeps ratelimit out of other phases", () => {
 		const base = createChange(zone, { phase: "http_request_firewall_custom" });
 		expect(() => assertAllowed(base, settings)).toThrow(/ratelimit is only allowed/);
@@ -119,6 +127,16 @@ describe("ownership against the live ruleset", () => {
 		const change = createChange(zone);
 		const body = parseBody(change.body);
 		expect(() => assertOwnership(change, body, { ...live([]), id: "9".repeat(32) }, settings)).toThrow(/not the http_ratelimit entry point/);
+	});
+
+	it("lets a T3 promotion change only the override action from log to block", () => {
+		const log = managedChange(override("log"));
+		const liveRule = { ...JSON.parse(log.body), id: "a".repeat(32) };
+		const managedLive: LiveRuleset = { id: RULESET_MANAGED, version: "7", phase: "http_request_firewall_managed", rules: [liveRule] };
+		const promote = { ...log, stage: "block" as const, ruleId: "a".repeat(32), body: JSON.stringify({ ...JSON.parse(log.body), action_parameters: override("block") }) };
+		expect(() => assertOwnership(promote, parseBody(promote.body), managedLive, settings)).not.toThrow();
+		const otherRule = { ...promote, body: JSON.stringify({ ...JSON.parse(log.body), action_parameters: { ...override("block"), id: "9".repeat(32) } }) };
+		expect(() => assertOwnership(otherRule, parseBody(otherRule.body), managedLive, settings)).toThrow(/action parameters/);
 	});
 
 	it("requires a PATCH to keep the rule's ref", () => {

@@ -51,12 +51,14 @@ export async function sha256Hex(data: string | ArrayBuffer): Promise<string> {
 }
 
 /**
- * What the approver's signature covers: zone, ruleset, rule (or "new") and the exact body.
- * The orchestrator stores it with the proposal, the gateway signs it, and the broker
- * recomputes it from the request it is about to send.
+ * What the approver's signature covers: zone, ruleset, rule (or "new"), the ruleset
+ * version the request was built on, and the exact body. The orchestrator stores it with
+ * the proposal, the gateway signs it, and the broker recomputes it from the request it is
+ * about to send. The version is covered so a request cannot be re-pointed at a newer
+ * ruleset state, which would skip the broker's drift check.
  */
-export function requestDigest(c: Pick<RuleChange, "zoneId" | "rulesetId" | "ruleId" | "body">): Promise<string> {
-	return sha256Hex(JSON.stringify([c.zoneId, c.rulesetId, c.ruleId ?? "new", c.body]));
+export function requestDigest(c: Pick<RuleChange, "zoneId" | "rulesetId" | "ruleId" | "baseVersion" | "body">): Promise<string> {
+	return sha256Hex(JSON.stringify([c.zoneId, c.rulesetId, c.ruleId ?? "new", c.baseVersion, c.body]));
 }
 
 export async function signApproval(secret: string, a: UnsignedApproval): Promise<Approval> {

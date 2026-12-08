@@ -39,6 +39,13 @@ describe("applied approvals and the change log", () => {
 		expect(await lock.applied("sig-1")).toEqual(result);
 	});
 
+	it("counts a repeated record of the same approval once toward the budget", async () => {
+		const lock = stub("zone:log-4");
+		await lock.record({ sig: "r1", caseId: "c", proposalId: "p", stage: "log", result });
+		await lock.record({ sig: "r1", caseId: "c", proposalId: "p", stage: "log", result });
+		expect(await lock.changesInLastHour()).toBe(1);
+	});
+
 	it("counts changes in the last hour, but not rollbacks", async () => {
 		const lock = stub("zone:log-2");
 		await lock.record({ sig: "s1", caseId: "c", proposalId: "p1", stage: "log", result });

@@ -1,5 +1,5 @@
 // Test-only configuration for the broker. Not secrets: these values exist only in tests.
-export const ZONES = Array.from({ length: 8 }, (_, i) => `${String(i + 1).padStart(2, "0")}${"a".repeat(30)}`);
+export const ZONES = Array.from({ length: 10 }, (_, i) => `${String(i + 1).padStart(2, "0")}${"a".repeat(30)}`);
 export const UNMANAGED_ZONE = "f".repeat(32);
 export const ACCOUNT_ID = "b".repeat(32);
 

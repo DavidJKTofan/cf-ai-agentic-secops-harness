@@ -72,8 +72,12 @@ export class ZoneChangeLock extends DurableObject<Env> {
 		}
 	}
 
-	/** Takes the zone's lock for a case. Re-entrant for the holder; an expired lock can be taken over. */
-	acquire(caseId: string, ttlMs: number): boolean {
+	/**
+	 * Takes the zone's lock for a holder token (one per apply call, see applyChange).
+	 * Re-entrant for the same token; an expired lock can be taken over.
+	 */
+	acquire(holderToken: string, ttlMs: number): boolean {
+		const caseId = holderToken;
 		const now = Date.now();
 		const sql = this.ctx.storage.sql;
 		const holder = sql.exec<{ case_id: string; expires_at: number }>(`SELECT case_id, expires_at FROM lock WHERE id = 1`).toArray()[0];
@@ -87,9 +91,9 @@ export class ZoneChangeLock extends DurableObject<Env> {
 		return true;
 	}
 
-	/** Releases the lock, but only for the case that holds it. */
-	release(caseId: string): boolean {
-		return this.ctx.storage.sql.exec(`DELETE FROM lock WHERE id = 1 AND case_id = ?`, caseId).rowsWritten > 0;
+	/** Releases the lock, but only for the token that holds it. */
+	release(holderToken: string): boolean {
+		return this.ctx.storage.sql.exec(`DELETE FROM lock WHERE id = 1 AND case_id = ?`, holderToken).rowsWritten > 0;
 	}
 
 	holder(): string | null {
@@ -105,12 +109,12 @@ export class ZoneChangeLock extends DurableObject<Env> {
 		return row ? (JSON.parse(row.result_json) as WriteResult) : null;
 	}
 
-	/** Records a successful write and its approval in one transaction. */
+	/** Records a successful write and its approval in one transaction. A repeat counts once toward the budget. */
 	record(input: RecordInput): void {
 		const now = Date.now();
 		const sql = this.ctx.storage.sql;
 		this.ctx.storage.transactionSync(() => {
-			sql.exec(
+			const inserted = sql.exec(
 				`INSERT INTO applied (sig, case_id, proposal_id, stage, result_json, at) VALUES (?, ?, ?, ?, ?, ?)
 				 ON CONFLICT (sig) DO NOTHING`,
 				input.sig,
@@ -119,7 +123,8 @@ export class ZoneChangeLock extends DurableObject<Env> {
 				input.stage,
 				JSON.stringify(input.result),
 				now,
-			);
+			).rowsWritten;
+			if (inserted === 0) return;
 			sql.exec(
 				`INSERT INTO change_log (case_id, proposal_id, stage, at) VALUES (?, ?, ?, ?)`,
 				input.caseId,

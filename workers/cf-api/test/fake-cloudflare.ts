@@ -42,6 +42,8 @@ export class FakeCloudflare {
 	readonly graphqlCalls: Array<{ query: string; variables: Record<string, unknown> }> = [];
 	/** Respond to the next write attempts with this status instead of handling them. */
 	failWrites: { status: number; errors: Array<{ code: number; message: string }> } | null = null;
+	/** Make dry runs answer with the ruleset, as if the dry_run flag had been ignored. */
+	dryRunReturnsResult = false;
 	graphqlResponse: JsonBodyType = { data: { viewer: { zones: [{ firewallEventsAdaptiveGroups: [] }] } }, errors: null };
 
 	addRuleset(zoneId: string, phase: string, ruleset: Partial<FakeRuleset> & { id: string }): FakeRuleset {
@@ -83,7 +85,7 @@ export class FakeCloudflare {
 			if (ruleId && !ruleset.rules.some((r) => r.id === ruleId)) {
 				return HttpResponse.json({ success: false, errors: [{ code: 10003, message: "rule not found" }] }, { status: 404 });
 			}
-			if (dryRun) return HttpResponse.json({ success: true, errors: [], messages: [], result: null });
+			if (dryRun) return HttpResponse.json({ success: true, errors: [], messages: [], result: this.dryRunReturnsResult ? structuredClone(ruleset) : null });
 
 			if (ruleId) {
 				ruleset.rules = ruleset.rules.map((r) => (r.id === ruleId ? { ...rule, id: ruleId } : r));
