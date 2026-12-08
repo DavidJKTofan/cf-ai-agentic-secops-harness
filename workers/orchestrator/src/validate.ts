@@ -43,6 +43,91 @@ export function hasRowWith(summary: unknown, values: readonly string[], depth = 
 	return Object.values(summary).some((v) => hasRowWith(v, values, depth + 1));
 }
 
+/**
+ * Security event actions by which the zone's own rules let traffic through on purpose:
+ * `skip` (and `bypass`, its older name) and `allow`. That traffic is the team's allowlist.
+ */
+export const ALLOWLIST_ACTIONS: readonly string[] = ["skip", "bypass", "allow"];
+/** A T1 or T2 is dropped when at least this share of its traffic's events is allowlisted. */
+export const ALLOWLISTED_SHARE = 0.5;
+/** Templates that rate limit or block traffic on one host and path. */
+const TRAFFIC_CONTROLS: readonly TemplateId[] = ["T1_ratelimit_fingerprint_path", "T2_custom_rule_path_signal"];
+
+export interface AllowlistedTraffic {
+	/** Events seen for the host and path (and JA4). */
+	total: number;
+	/** Of those, events with an allowlist action. */
+	allowlisted: number;
+	/** The allowlist actions seen, and the rules that took them where the rows name one. */
+	actions: string[];
+	ruleIds: string[];
+}
+
+type Row = Record<string, unknown>;
+
+/** Every array of rows (objects) in a summary, at any depth. */
+function rowArrays(summary: unknown, out: Row[][] = [], depth = 0): Row[][] {
+	if (depth > 16 || !summary || typeof summary !== "object") return out;
+	if (Array.isArray(summary)) {
+		const rows = summary.filter((v): v is Row => !!v && typeof v === "object" && !Array.isArray(v));
+		if (rows.length > 0) out.push(rows);
+		for (const v of summary) rowArrays(v, out, depth + 1);
+	} else for (const v of Object.values(summary)) rowArrays(v, out, depth + 1);
+	return out;
+}
+
+/**
+ * How many of the security events the evidence shows for one host and path (and JA4, when
+ * given) had an allowlist action. Only rows with host, path, action and count are read
+ * (the joint rows of ev-security-events-joint). One array of rows is one grouping, and two
+ * groupings count the same events, so they are never added together: the grouping that
+ * accounts for the most events is used. Null when no row has an action for this traffic.
+ */
+export function allowlistedTraffic(items: readonly ManifestEntry[], target: { host: string; path: string; ja4?: string }): AllowlistedTraffic | null {
+	let best: AllowlistedTraffic | null = null;
+	const ruleIds = new Set<string>();
+	for (const item of items) {
+		for (const rows of rowArrays(item.summary)) {
+			const found: AllowlistedTraffic = { total: 0, allowlisted: 0, actions: [], ruleIds: [] };
+			for (const r of rows) {
+				if (r.host !== target.host || r.path !== target.path || typeof r.action !== "string" || typeof r.count !== "number") continue;
+				const allowlisted = ALLOWLIST_ACTIONS.includes(r.action);
+				// Rule IDs name who skipped the host and path, whatever grouping they come from.
+				if (allowlisted && typeof r.ruleId === "string") ruleIds.add(r.ruleId);
+				if (target.ja4 !== undefined && r.ja4 !== target.ja4) continue;
+				found.total += r.count;
+				if (allowlisted) {
+					found.allowlisted += r.count;
+					if (!found.actions.includes(r.action)) found.actions.push(r.action);
+				}
+			}
+			if (found.total > 0 && (!best || found.total > best.total)) best = found;
+		}
+	}
+	return best && { ...best, ruleIds: [...ruleIds] };
+}
+
+/**
+ * Why a T1 or T2 must not be proposed because the zone's own rules let most of its traffic
+ * through, or null. Reads every item the specialist was shown, cited or not: leaving the
+ * joint item out of a claim must not hide that the traffic is skipped.
+ */
+export function allowlistedReason(template: TemplateId, parameters: Record<string, string>, items: readonly ManifestEntry[]): string | null {
+	if (!TRAFFIC_CONTROLS.includes(template)) return null;
+	const host = parameters.host ?? "";
+	const path = parameters.path ?? "";
+	const ja4 = template === "T1_ratelimit_fingerprint_path" ? parameters.fingerprint : undefined;
+	const traffic = allowlistedTraffic(items, { host, path, ...(ja4 !== undefined ? { ja4 } : {}) });
+	if (!traffic || traffic.allowlisted / traffic.total < ALLOWLISTED_SHARE) return null;
+	const percent = Math.round((traffic.allowlisted / traffic.total) * 1000) / 10;
+	const target = `host ${host}, path ${path}${ja4 !== undefined ? `, JA4 ${ja4}` : ""}`;
+	const rules = traffic.ruleIds.length > 0 ? ` by rule${traffic.ruleIds.length > 1 ? "s" : ""} ${traffic.ruleIds.slice(0, 3).join(", ")}` : "";
+	return (
+		`${template} targets traffic the zone's own rules let through: ${traffic.allowlisted} of ${traffic.total} events (${percent}%) for ${target} ` +
+		`have action ${traffic.actions.join(" or ")}${rules}. That traffic is the team's allowlist, not an attack`
+	);
+}
+
 function checkClaim(candidate: unknown, byId: Map<string, ManifestEntry>): { claim: Claim } | { reason: string } {
 	const parsed = ClaimSchema.safeParse(candidate);
 	if (!parsed.success) return { reason: "malformed claim" };
@@ -130,5 +215,7 @@ export function validateOutput(input: ValidateInput): ValidatedAnalysis {
 			return reject(`parameters ${together.join(", ")} do not occur together in one row of the cited evidence`);
 		}
 	}
+	const allowlisted = allowlistedReason(template, parameters, input.items);
+	if (allowlisted) return reject(allowlisted);
 	return { ...analysis, recommendedTemplate: template, parameters };
 }

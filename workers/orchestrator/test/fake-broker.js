@@ -75,7 +75,7 @@ const EVENT_DIMENSIONS = ["action", "source", "ruleId", "clientIP", "clientAsn",
 
 /** The joint groupings, as in SECURITY_EVENT_JOINT_GROUPS. */
 const JOINT_GROUPS = {
-	hostPathJa4: ["clientRequestHTTPHost", "clientRequestPath", "ja4"],
+	hostPathJa4: ["clientRequestHTTPHost", "clientRequestPath", "ja4", "action"],
 	hostPathRule: ["clientRequestHTTPHost", "clientRequestPath", "ruleId", "action"],
 };
 
