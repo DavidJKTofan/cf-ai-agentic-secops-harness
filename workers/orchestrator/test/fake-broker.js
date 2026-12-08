@@ -114,7 +114,7 @@ function maybeFail(z, what) {
 }
 
 async function digest(change) {
-	const bytes = new TextEncoder().encode(JSON.stringify([change.zoneId, change.rulesetId, change.ruleId ?? "new", change.body]));
+	const bytes = new TextEncoder().encode(JSON.stringify([change.zoneId, change.rulesetId, change.ruleId ?? "new", change.baseVersion, change.body]));
 	const hash = await crypto.subtle.digest("SHA-256", bytes);
 	return [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
@@ -267,6 +267,8 @@ export default class FakeBroker extends WorkerEntrypoint {
 		}
 		if (approval.requestSha256 !== (await digest(change))) throw new BrokerError("[E_APPROVAL] request differs from the approved request");
 		const ruleset = checkChange(z, change);
+		// BROKER_MODE=dry_run: every check passed, nothing is written.
+		if (z.scenario.rehearse) return { dryRun: true, rehearsal: true };
 		const body = JSON.parse(change.body);
 		let ruleId = change.ruleId;
 		if (ruleId) {

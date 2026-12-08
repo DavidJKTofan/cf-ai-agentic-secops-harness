@@ -38,7 +38,7 @@ export async function deletionBlocker(db: D1Database, caseId: string): Promise<s
 	const live = await db
 		.prepare(
 			`SELECT p.zone_id, p.applied_rule_id FROM proposals p
-			 WHERE p.case_id = ? AND p.stage = 'log' AND p.applied_rule_id IS NOT NULL
+			 WHERE p.case_id = ? AND p.stage = 'log' AND p.applied_rule_id IS NOT NULL AND p.resolved_at IS NULL
 			   AND NOT EXISTS (
 			     SELECT 1 FROM proposals r
 			     WHERE r.stage = 'rollback' AND r.applied_version IS NOT NULL AND r.zone_id = p.zone_id AND r.rule_id = p.applied_rule_id

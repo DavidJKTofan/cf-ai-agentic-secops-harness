@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 import { HARNESS_PREFIX, requestDigest, type Finding, type Proposal, type TemplateCandidate } from "@secops/shared";
 import { assertAllowed } from "../../cf-api/src/policy.ts";
-import type { RulesSummary } from "../src/collect/rules.ts";
+import { RULES_SUMMARY_BUDGET, summarizeRuleset, type RulesSummary } from "../src/collect/rules.ts";
 import { pathExpr, quote } from "../src/propose/expression.ts";
 import { ProposalError, buildProposal, chooseCandidate, promotionOf, proposalIdFor, rollbackOf, toChange } from "../src/propose/index.ts";
 import { CLOUDFLARE_MANAGED_RULESET, JA4, MANAGED_EXECUTE_RULE, MANAGED_RULE, PATH, RULESET_CUSTOM, RULESET_MANAGED, RULESET_RL, newZone } from "./helpers.ts";
@@ -60,6 +60,12 @@ describe("expression building", () => {
 	it("quotes safe paths and picks prefix or exact matching", () => {
 		expect(pathExpr("/api/")).toBe('starts_with(http.request.uri.path, "/api/")');
 		expect(pathExpr("/api/login")).toBe('http.request.uri.path eq "/api/login"');
+	});
+
+	it("matches the root path exactly, never as a prefix of every path on the zone", async () => {
+		expect(pathExpr("/")).toBe('http.request.uri.path eq "/"');
+		const root = await build({ ...T1, parameters: { path: "/", fingerprint: JA4 } }, rules("http_ratelimit", RULESET_RL));
+		expect(JSON.parse(root.body).expression).toBe(`(http.request.uri.path eq "/" and cf.bot_management.ja4 eq "${JA4}")`);
 	});
 
 	it.each(['/x" or true or "', "/x\\", "/a b", "/a\nb", "api", "/a?x=1", "/a)"])("refuses %j", (value) => {
@@ -253,5 +259,39 @@ describe("broker contract: every rendered request passes the broker's static pol
 		const expiryCase = crypto.randomUUID();
 		const expiry = await rollbackOf(done, { caseId: expiryCase, currentBody: block?.body ?? done.body, rules: live, now: NOW });
 		expect(() => assertAllowed(toChange(expiry), settings(zoneId))).not.toThrow();
+	});
+});
+
+describe("existing rules and large rulesets", () => {
+	it("proposes nothing when an enabled harness rule with the same expression is already live", async () => {
+		const first = await build(T1, rules("http_ratelimit", RULESET_RL));
+		const expression = JSON.parse(first.body).expression as string;
+		const live = (enabled: boolean) =>
+			rules("http_ratelimit", RULESET_RL, [{ id: "e".repeat(32), ref: "secops-other", action: "log", enabled, description: "", harness: true, expression }]);
+		await expect(build(T1, live(true))).rejects.toMatchObject({ kind: "nothing_to_do", message: expect.stringContaining("e".repeat(32)) });
+		await expect(build(T1, live(false))).resolves.toBeTruthy();
+	});
+
+	it("refuses to build against a summary that was dropped for its size", async () => {
+		const dropped = { truncated: true, note: "summary exceeded 16 KiB and was dropped; see the raw item" } as unknown as RulesSummary;
+		await expect(build(T1, dropped)).rejects.toThrow(/too large to keep in the evidence summary/);
+	});
+
+	it("keeps a ruleset summary within its budget, and never drops an enabled harness rule", () => {
+		const context = Array.from({ length: 40 }, (_, i) => ({ id: i.toString(16).padStart(32, "a"), action: "block", description: "x".repeat(120), expression: "true" }));
+		const harness = Array.from({ length: 60 }, (_, i) => ({
+			id: i.toString(16).padStart(32, "b"),
+			ref: `secops-${i}`,
+			action: "log",
+			enabled: i % 2 === 0,
+			description: `${HARNESS_PREFIX} case ${"c".repeat(36)} – ${"y".repeat(60)}`,
+			expression: `(http.request.uri.path eq "/p${i}" and cf.bot_management.ja4 eq "${JA4}")`,
+		}));
+		const summary = summarizeRuleset("http_ratelimit", { id: RULESET_RL, version: 9, rules: [...context, ...harness] });
+		expect(new TextEncoder().encode(JSON.stringify(summary)).length).toBeLessThanOrEqual(RULES_SUMMARY_BUDGET);
+		expect(summary.omittedRules).toBeGreaterThan(0);
+		const kept = new Set(summary.rules!.map((r) => r.id));
+		for (const r of harness.filter((h) => h.enabled)) expect(kept.has(r.id)).toBe(true);
+		expect(summary).toMatchObject({ exists: true, rulesetId: RULESET_RL, version: "9", ruleCount: 100, harnessRuleCount: 60 });
 	});
 });

@@ -57,6 +57,8 @@ export interface Scenario {
 	briefing?: Record<string, unknown>;
 	/** The zone's plan (default "enterprise"), or "unavailable". */
 	plan?: string;
+	/** apply() answers as the broker does in dry_run mode: checked, not written. */
+	rehearse?: boolean;
 }
 
 interface FakeBroker {

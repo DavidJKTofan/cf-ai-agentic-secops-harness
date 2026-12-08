@@ -22,10 +22,14 @@ export function quote(value: string, format: RegExp): string {
 	return `"${value}"`;
 }
 
-/** One path: a prefix match when it ends with "/", an exact match otherwise. */
+/**
+ * One path: a prefix match when it ends with "/" below the root ("/api/" covers
+ * "/api/login"), an exact match otherwise. "/" alone is always exact: as a prefix it would
+ * match every request on the zone, and evidence names it for the home page only.
+ */
 export function pathExpr(path: string): string {
 	const quoted = quote(path, SAFE_PATH);
-	return path.endsWith("/") ? `starts_with(http.request.uri.path, ${quoted})` : `http.request.uri.path eq ${quoted}`;
+	return path !== "/" && path.endsWith("/") ? `starts_with(http.request.uri.path, ${quoted})` : `http.request.uri.path eq ${quoted}`;
 }
 
 export function ja4Expr(fingerprint: string): string {

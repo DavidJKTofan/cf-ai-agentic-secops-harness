@@ -3,7 +3,7 @@
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { CASES_METHODS, HARNESS_PREFIX, type CaseParams, type CaseStatus, type Proposal } from "@secops/shared";
-import { closeCase, expiredRules, getCaseRow, insertCase, insertProposal, saveFinding, setApplied, setDryRun, setStatus } from "../src/cases.ts";
+import { closeCase, expiredRules, getCaseRow, insertApproval, insertCase, insertProposal, saveFinding, setApplied, setDryRun, setResolved, setStatus } from "../src/cases.ts";
 import { storeItem } from "../src/evidence-store.ts";
 import { parseOpenCase } from "../src/case-input.ts";
 import { cases, newZone, openInput, TEST_APPROVAL_KEY } from "./helpers.ts";
@@ -191,6 +191,45 @@ describe("expiry selection", () => {
 		await insertProposal(env.DB, { ...expired, id: crypto.randomUUID(), stage: "rollback", operation: "patch_rule", ruleId: "e".repeat(32), expiresAt: null });
 		await env.DB.prepare(`UPDATE proposals SET applied_version = '9' WHERE stage = 'rollback' AND rule_id = ?`).bind("e".repeat(32)).run();
 		expect((await expiredRules(env.DB, now)).map((p) => p.id)).not.toContain(expired.id);
+	});
+
+	it("skips rules with an open expiry case, and rules an expiry case found already gone", async () => {
+		const now = Date.now();
+		const past = new Date(now - 1000).toISOString();
+		const { params, proposal: waiting } = await seed("closed");
+		await env.DB.prepare(`UPDATE proposals SET expires_at = ? WHERE id = ?`).bind(past, waiting.id).run();
+		await setApplied(env.DB, waiting.id, "8", "c".repeat(32));
+		const { proposal: gone } = await seed("closed");
+		await env.DB.prepare(`UPDATE proposals SET expires_at = ? WHERE id = ?`).bind(past, gone.id).run();
+		await setApplied(env.DB, gone.id, "8", "b".repeat(32));
+		expect((await expiredRules(env.DB, now)).map((p) => p.id)).toEqual(expect.arrayContaining([waiting.id, gone.id]));
+
+		await insertCase(env.DB, { ...openInput(params.zoneId), caseId: crypto.randomUUID(), trigger: "expiry", ref: `expire:${waiting.id}`, expiryOf: waiting.id }, now);
+		await setResolved(env.DB, gone.id, now);
+		const selected = (await expiredRules(env.DB, now)).map((p) => p.id);
+		expect(selected).not.toContain(waiting.id);
+		expect(selected).not.toContain(gone.id);
+	});
+});
+
+describe("decisions after Log", () => {
+	it("records only one decision per case for Block or rollback, even when two arrive at once", async () => {
+		const { params, proposal: log } = await seed("awaiting_next_stage");
+		const decision = (proposalId: string, stage: "block" | "rollback", decision: "approve" | "reject") =>
+			insertApproval(
+				env.DB,
+				params.caseId,
+				{ caseId: params.caseId, proposalId, stage, decision, requestSha256: "a".repeat(64), approver: `${stage}@example.com`, expiresAt: new Date(Date.now() + 3_600_000).toISOString(), sig: "b".repeat(64) },
+				null,
+				Date.now(),
+			);
+		const block = await proposalIdFor(params.caseId, "block");
+		const rollback = await proposalIdFor(params.caseId, "rollback");
+		for (const [id, stage] of [[block, "block"], [rollback, "rollback"]] as const) {
+			await insertProposal(env.DB, { ...log, id, stage, operation: "patch_rule", ruleId: "e".repeat(32) });
+		}
+		const [first, second] = await Promise.all([decision(block, "block", "reject"), decision(rollback, "rollback", "approve")]);
+		expect([first, second].filter(Boolean)).toHaveLength(1);
 	});
 });
 

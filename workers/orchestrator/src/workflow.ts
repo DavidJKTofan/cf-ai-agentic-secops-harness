@@ -9,7 +9,20 @@
 // - waitForEvent timeouts are "no": nothing is applied without a signed approval.
 // - step.sleep covers the observation window; no step waits on its own.
 import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep, type WorkflowStepContext } from "cloudflare:workers";
-import { APPROVAL_EVENTS, errorMessage, log, type Approval, type CaseOutcome, type CaseParams, type CaseStatus, type Stage } from "@secops/shared";
+import {
+	APPROVAL_EVENTS,
+	errorMessage,
+	log,
+	parseDuration,
+	type Approval,
+	type CaseOutcome,
+	type CaseParams,
+	type CaseStatus,
+	type HarnessNotification,
+	type NotificationEvent,
+	type PendingDecision,
+	type Stage,
+} from "@secops/shared";
 import { caseContext, runSpecialist, synthesizeCase, validateSpecialist, type Attempt } from "./analyze/index.ts";
 import type { ModelRunner } from "./analyze/model.ts";
 import { specialistsFor } from "./analyze/specialists/index.ts";
@@ -42,6 +55,10 @@ export const BROKER_STEP = { retries: { limit: 5, delay: "30 seconds", backoff: 
 /** D1 and R2 bookkeeping. */
 export const STORE_STEP = { retries: { limit: 5, delay: "5 seconds", backoff: "exponential" }, timeout: "1 minute" } as const;
 
+/** Outcomes a person should hear about: the case needed them and something went wrong. */
+const FAILED_OUTCOMES: ReadonlySet<CaseOutcome> = new Set(["deploy_failed", "error", "proposal_invalid"]);
+const MAX_REASON = 300;
+
 const attempts = (ctx: WorkflowStepContext, config: { retries: { limit: number } }): Attempt => ({
 	current: ctx.attempt,
 	max: config.retries.limit + 1,
@@ -64,8 +81,12 @@ async function waitForDecision(step: WorkflowStep, name: string, type: string, t
 }
 
 export class SecOpsCase extends WorkflowEntrypoint<Env, CaseParams> {
+	/** This run's case, for notifications. Set first in run(); the payload never changes. */
+	private caseParams: CaseParams | null = null;
+
 	override async run(event: Readonly<WorkflowEvent<CaseParams>>, step: WorkflowStep): Promise<CaseResult> {
 		const params = event.payload;
+		this.caseParams = params;
 		try {
 			const settings = await step.do("settings", { retries: { limit: 0, delay: "1 second" } }, async () => readCaseSettings(this.env));
 			return params.trigger === "expiry" ? await this.expiryCase(params, settings, step) : await this.investigate(params, settings, step);
@@ -88,14 +109,58 @@ export class SecOpsCase extends WorkflowEntrypoint<Env, CaseParams> {
 		});
 	}
 
-	private async close(step: WorkflowStep, caseId: string, outcome: CaseOutcome, reason: string, name = "close case"): Promise<CaseResult> {
+	private async close(
+		step: WorkflowStep,
+		caseId: string,
+		outcome: CaseOutcome,
+		reason: string,
+		name = "close case",
+		options: { rehearsal?: boolean } = {},
+	): Promise<CaseResult> {
 		await step.do(name, STORE_STEP, async () => {
 			const now = Date.now();
 			await closeCase(this.env.DB, caseId, outcome, reason, now);
 			await audit(this.env.DB, { id: `${caseId}:${name}`, caseId, actor: "harness", action: "case closed", detail: { outcome, reason }, now });
 			log.info("case closed", { caseId, step: name, outcome });
 		});
+		const event: NotificationEvent | null = options.rehearsal ? "rehearsed" : FAILED_OUTCOMES.has(outcome) ? "case_failed" : null;
+		if (event) {
+			await this.notify(step, `notify ${name}`, {
+				event,
+				caseId,
+				...(this.caseParams ? { zoneId: this.caseParams.zoneId, trigger: this.caseParams.trigger } : {}),
+				outcome,
+				// A rehearsal's reason names the approver; a notification never carries an email.
+				...(event === "case_failed" ? { reason: reason.slice(0, MAX_REASON) } : {}),
+			});
+		}
 		return { caseId, outcome, reason };
+	}
+
+	/** Tells approvers that a decision is waiting, and until when. */
+	private async decisionNeeded(step: WorkflowStep, params: CaseParams, decision: PendingDecision, timeout: string): Promise<void> {
+		await this.notify(step, `notify ${decision}`, {
+			event: "decision_needed",
+			caseId: params.caseId,
+			zoneId: params.zoneId,
+			trigger: params.trigger,
+			decision,
+			deadline: new Date(Date.now() + parseDuration(timeout).ms).toISOString(),
+		});
+	}
+
+	/**
+	 * Queues a notification for the gateway to post. Best effort: a notification that
+	 * cannot be queued is logged and never fails or holds up the case.
+	 */
+	private async notify(step: WorkflowStep, name: string, message: Omit<HarnessNotification, "at">): Promise<void> {
+		await step.do(name, STORE_STEP, async () => {
+			try {
+				await this.env.NOTIFY.send({ ...message, at: new Date().toISOString() } satisfies HarnessNotification);
+			} catch (err) {
+				log.warn("notification not queued", { caseId: message.caseId, event: message.event, error: errorMessage(err) });
+			}
+		});
 	}
 
 	private async seal(step: WorkflowStep, caseId: string, version: number): Promise<void> {
@@ -162,19 +227,20 @@ export class SecOpsCase extends WorkflowEntrypoint<Env, CaseParams> {
 			return this.close(step, caseId, "no_action", reason);
 		}
 		const proposed = await step.do("propose", STORE_STEP, () => proposeLog(deps, params, finding, candidate, settings, Date.now()));
-		if (!proposed.ok) return this.close(step, caseId, "proposal_invalid", proposed.reason);
+		if (!proposed.ok) return this.close(step, caseId, proposed.kind === "nothing_to_do" ? "no_action" : "proposal_invalid", proposed.reason);
 		const logId = proposed.proposalId;
 		const dryRun = await step.do("dry run log", BROKER_STEP, (ctx) => dryRunProposal(deps, caseId, logId, attempts(ctx, BROKER_STEP)));
 		if (!dryRun.ok) return this.close(step, caseId, "proposal_invalid", `dry run failed: ${dryRun.reason}`);
 
 		// 4. A person approves the exact request, or nothing happens.
 		await this.status(step, caseId, "awaiting_approval");
+		await this.decisionNeeded(step, params, "approve_log", settings.approvalTimeout);
 		const decision = checkDecision(await waitForDecision(step, "approve log", APPROVAL_EVENTS.log, settings.approvalTimeout), [
 			{ proposalId: logId, stage: "log" },
 		]);
 		if (!decision.ok) return this.close(step, caseId, "not_approved", decision.reason);
 		const applied = await step.do("apply log", BROKER_STEP, (ctx) => applyProposal(deps, caseId, logId, decision.approval, attempts(ctx, BROKER_STEP)));
-		if (!applied.ok) return this.close(step, caseId, "deploy_failed", applied.reason);
+		if (!applied.ok) return this.close(step, caseId, applied.rehearsal ? "no_action" : "deploy_failed", applied.reason, undefined, { rehearsal: applied.rehearsal });
 
 		// 5. Observe in Log, then collect what the rule matched.
 		await this.status(step, caseId, "logging");
@@ -199,13 +265,14 @@ export class SecOpsCase extends WorkflowEntrypoint<Env, CaseParams> {
 			return this.close(step, caseId, "logging_only", `no next stage passed dry run; the rule stays as deployed until it expires. ${next.notes.join(" ")}`.trim());
 		}
 		await this.status(step, caseId, "awaiting_next_stage");
+		await this.decisionNeeded(step, params, "next_stage", settings.promotionTimeout);
 		const choice = checkDecision(await waitForDecision(step, "next stage", APPROVAL_EVENTS.next, settings.promotionTimeout), options);
 		if (!choice.ok) return this.close(step, caseId, "logging_only", `${choice.reason}; the rule stays as deployed until it expires`);
 		const stage = choice.approval.stage;
 		const result = await step.do(`apply ${stage}`, BROKER_STEP, (ctx) =>
 			applyProposal(deps, caseId, choice.approval.proposalId, choice.approval, attempts(ctx, BROKER_STEP)),
 		);
-		if (!result.ok) return this.close(step, caseId, "deploy_failed", result.reason);
+		if (!result.ok) return this.close(step, caseId, result.rehearsal ? "no_action" : "deploy_failed", result.reason, undefined, { rehearsal: result.rehearsal });
 		return stage === "block"
 			? this.close(step, caseId, "block", "the rule now blocks")
 			: this.close(step, caseId, "rollback", "the rule was disabled");
@@ -233,12 +300,13 @@ export class SecOpsCase extends WorkflowEntrypoint<Env, CaseParams> {
 		if (!dryRun.ok) return this.close(step, caseId, "proposal_invalid", `dry run failed: ${dryRun.reason}`);
 
 		await this.status(step, caseId, "awaiting_approval");
+		await this.decisionNeeded(step, params, "approve_rollback", settings.approvalTimeout);
 		const decision = checkDecision(await waitForDecision(step, "approve rollback", APPROVAL_EVENTS.rollback, settings.approvalTimeout), [
 			{ proposalId: id, stage: "rollback" },
 		]);
 		if (!decision.ok) return this.close(step, caseId, "not_approved", decision.reason);
 		const applied = await step.do("apply rollback", BROKER_STEP, (ctx) => applyProposal(deps, caseId, id, decision.approval, attempts(ctx, BROKER_STEP)));
-		if (!applied.ok) return this.close(step, caseId, "deploy_failed", applied.reason);
+		if (!applied.ok) return this.close(step, caseId, applied.rehearsal ? "no_action" : "deploy_failed", applied.reason, undefined, { rehearsal: applied.rehearsal });
 		return this.close(step, caseId, "rollback", "the expired rule was disabled");
 	}
 }

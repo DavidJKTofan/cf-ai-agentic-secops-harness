@@ -74,6 +74,9 @@ export function chooseCandidate(finding: Finding, allowed: readonly TemplateId[]
 
 function liveRuleset(rules: RulesSummary | null, phase: string): { rulesetId: string; version: string } {
 	if (!rules) throw new ProposalError(`the ${phase} configuration was not checked, so no rule can be built against it`);
+	if ((rules as { truncated?: boolean }).truncated) {
+		throw new ProposalError(`the ${phase} configuration was too large to keep in the evidence summary, so no rule can be built against it`);
+	}
 	if (!rules.exists || !rules.rulesetId || !rules.version) {
 		throw new ProposalError(`zone has no ${phase} entry point ruleset; create it once in the dashboard (the broker never creates rulesets)`);
 	}
@@ -123,6 +126,12 @@ export async function buildProposal(input: BuildInput): Promise<Proposal> {
 		if (err instanceof TemplateError || err instanceof ExpressionError) throw new ProposalError(err.message);
 		throw err;
 	}
+	// The same rule is already live (another case created it): nothing to propose. T3
+	// checks its own target; its execute expression is shared by every override.
+	if (renderer.phase !== "http_request_firewall_managed") {
+		const same = input.rules!.rules?.find((r) => r.harness && r.enabled && r.expression === rendered.body.expression);
+		if (same) throw new ProposalError(`an enabled harness rule with the same expression already exists (rule ${same.id})`, "nothing_to_do");
+	}
 	const body = JSON.stringify(rendered.body);
 	return {
 		id: proposalId,
@@ -136,7 +145,7 @@ export async function buildProposal(input: BuildInput): Promise<Proposal> {
 		template: renderer.id,
 		parameters: { ...input.candidate.parameters },
 		body,
-		requestSha256: await requestDigest({ zoneId: input.zoneId, rulesetId, body }),
+		requestSha256: await requestDigest({ zoneId: input.zoneId, rulesetId, baseVersion: version, body }),
 		previousJson: null,
 		rationale: rationaleOf(input.finding),
 		evidenceIds: input.finding.evidenceIds,
@@ -183,7 +192,7 @@ export async function promotionOf(log: Proposal, input: NextStageInput): Promise
 		stage: "block",
 		operation: "patch_rule",
 		body,
-		requestSha256: await requestDigest({ zoneId: log.zoneId, rulesetId, ruleId: log.appliedRuleId, body }),
+		requestSha256: await requestDigest({ zoneId: log.zoneId, rulesetId, ruleId: log.appliedRuleId, baseVersion: version, body }),
 		previousJson: JSON.stringify(logBody),
 		expectedImpact: [renderer.promotedImpact ?? "Blocks matching requests.", input.impactNote].filter(Boolean).join(" "),
 		baselineVersion: version,
@@ -228,7 +237,7 @@ export async function rollbackOf(created: Proposal, input: RollbackInput): Promi
 		stage: "rollback",
 		operation: "patch_rule",
 		body,
-		requestSha256: await requestDigest({ zoneId: created.zoneId, rulesetId, ruleId: created.appliedRuleId, body }),
+		requestSha256: await requestDigest({ zoneId: created.zoneId, rulesetId, ruleId: created.appliedRuleId, baseVersion: version, body }),
 		previousJson: JSON.stringify(current),
 		rationale: input.caseId === created.caseId ? "Roll back: disable the rule this case created." : `Rule expired on ${created.expiresAt}: disable it.`,
 		expectedImpact: ["Disables the rule; traffic is handled as before the case.", input.impactNote].filter(Boolean).join(" "),

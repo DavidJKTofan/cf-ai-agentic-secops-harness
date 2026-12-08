@@ -16,7 +16,7 @@ import {
 	type ZonePlanBody,
 } from "@secops/shared";
 import type { Attempt } from "./analyze/index.ts";
-import { audit, getProposal, insertProposal, latestAppliedBody, setApplied, setDryRun } from "./cases.ts";
+import { audit, getProposal, insertProposal, latestAppliedBody, setApplied, setDryRun, setResolved } from "./cases.ts";
 import { notChecked } from "./collect/common.ts";
 import { IMPACT_ID, collectImpact } from "./collect/impact.ts";
 import { runCollector } from "./collect/index.ts";
@@ -33,7 +33,9 @@ const DAY_MS = 86_400_000;
 
 export type ProposeResult = { ok: true; proposalId: string } | { ok: false; kind: "invalid" | "nothing_to_do"; reason: string };
 export type DryRunResult = { ok: true } | { ok: false; reason: string };
-export type ApplyResult = { ok: true; ruleId: string | null; version: string | null; appliedAt: string } | { ok: false; reason: string };
+export type ApplyResult =
+	| { ok: true; ruleId: string | null; version: string | null; appliedAt: string }
+	| { ok: false; reason: string; rehearsal?: boolean };
 export type DecisionCheck = { ok: true; approval: Approval } | { ok: false; reason: string };
 
 /** Evidence of the current configuration, or null when it was not checked. */
@@ -142,6 +144,12 @@ export async function applyProposal(deps: StepDeps, caseId: string, proposalId: 
 		const reason = errorMessage(err);
 		await audit(deps.db, { id: `${caseId}:apply:${proposalId}`, caseId, actor: "harness", action: "apply failed", detail: { proposalId, reason }, now: Date.now() });
 		return { ok: false, reason };
+	}
+	if (result.rehearsal) {
+		// The broker is in dry_run mode: it checked the approval like a real write and wrote nothing.
+		const reason = `Approved by ${approval.approver}. The broker is in dry_run mode: the signed approval and the exact request passed every check a real write needs, and nothing was written.`;
+		await audit(deps.db, { id: `${caseId}:apply:${proposalId}`, caseId, actor: approval.approver, action: `rehearsed ${proposal.stage}`, detail: { proposalId }, now: Date.now() });
+		return { ok: false, rehearsal: true, reason };
 	}
 	const ruleId = result.ruleId ?? proposal.ruleId ?? null;
 	const version = result.version ?? null;
@@ -255,6 +263,8 @@ export async function proposeExpiryRollback(deps: StepDeps, params: CaseParams, 
 		});
 		return { ok: true, proposalId: proposal.id };
 	} catch (err) {
-		return proposalFailure(err);
+		const failure = proposalFailure(err);
+		if (!failure.ok && failure.kind === "nothing_to_do") await setResolved(deps.db, original.id, now);
+		return failure;
 	}
 }
