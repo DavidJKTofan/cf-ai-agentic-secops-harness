@@ -13,6 +13,7 @@ import {
 	attackEvents,
 	cases,
 	fakeBroker,
+	HOST,
 	modelResult,
 	newZone,
 	openInput,
@@ -73,7 +74,7 @@ describe("SecOpsCase Workflow", () => {
 			claims: [{ text: "Credential stuffing on /api/login.", assertion: "present", evidence_ids: ["ev-security-events"], confidence: "high" }],
 			classification: "credential_attack",
 			recommended_template: "T1_ratelimit_fingerprint_path",
-			parameters: { path: PATH, fingerprint: JA4 },
+			parameters: { host: HOST, path: PATH, fingerprint: JA4 },
 		});
 		await using wf = await investigate(async (m) => {
 			await m.mockStepResult({ name: "settings" }, PROPOSALS_ON());
@@ -423,7 +424,7 @@ describe("SecOpsCase Workflow", () => {
 		expect(matched.summary.matches).toEqual([
 			{ name: ruleName, managedRulesetId: CLOUDFLARE_MANAGED_RULESET, ruleId: MANAGED_RULE, matchedBy: "description", defaultAction: "log", overriddenOnZone: false },
 		]);
-		expect(awaiting.analyses.find((a) => a.specialist === "exposure")).toMatchObject({ promptVersion: "exposure-v4", recommendedTemplate: "T3_managed_rule_override" });
+		expect(awaiting.analyses.find((a) => a.specialist === "exposure")).toMatchObject({ promptVersion: "exposure-v5", recommendedTemplate: "T3_managed_rule_override" });
 
 		await cases().decide(caseId, await sign(awaiting, "log"));
 		await cases().decide(caseId, await sign(await waitForStatus(caseId, "awaiting_next_stage"), "block"));

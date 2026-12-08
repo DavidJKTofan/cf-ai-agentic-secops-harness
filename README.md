@@ -28,42 +28,48 @@ flowchart TB
     C["Cron:<br/>weekly review,<br/>daily upkeep"]
     A["Approver<br/>via Access"]
 
-    G["<b>secops-gateway</b><br/>public, behind Access<br/>intake · UI · signs decisions"]
-    W["<b>secops-orchestrator</b><br/>private, no secrets<br/>SecOpsCase Workflow"]
+    G["<b>secops-gateway</b><br/>public, behind Access<br/>intake · UI · signs decisions<br/>upkeep · notifications"]
+    W["<b>secops-orchestrator</b><br/>private, no secrets<br/>Cases RPC · SecOpsCase Workflow"]
     B["<b>secops-cf-api</b><br/>private, holds the tokens<br/>read · dry run · apply"]
     L[("ZoneChangeLock<br/>Durable Object")]
+    Q[["Queue<br/>secops-notifications"]]
+    CH["Approvers' chat<br/>webhook"]
 
     N --> G
     Z --> G
     C --> G
     A --> G
-    G -- "openCase / decide (RPC)" --> W
+    G -- "open, read, decide,<br/>delete, upkeep (RPC)" --> W
     W -- "reads, dry runs,<br/>signed writes (RPC)" --> B
     B --- L
     B --> API["Cloudflare API"]
     W --> D1[("D1: cases, proposals,<br/>approvals, audit")]
-    W --> R2[("R2: evidence,<br/>never overwritten")]
+    W --> R2[("R2: evidence,<br/>written once")]
     W --> AI["Workers AI<br/>via AI Gateway"]
+    W -- "decision needed,<br/>case failed" --> Q
+    Q --> G
+    G --> CH
 ```
 
-Every case is one [Workflow](https://developers.cloudflare.com/workflows/) instance:
+Every case is one [Workflow](https://developers.cloudflare.com/workflows/) instance. Alert, Zero Wire and weekly cases run these stages; expiry cases (stage 9) skip the analysis. The numbers match [ARCHITECTURE.md](ARCHITECTURE.md#a-case-stage-by-stage).
 
-1. **Collect.** One step per source (security events, traffic baseline, rulesets, IP and ASN intel, Threat Events, the Zero Wire briefing from Radar's JSON Feed, and the managed rule IDs of the WAF rules the briefing names). Each item is redacted, stored once in R2 with its SHA-256, and indexed in D1 with a status: `match`, `no_match`, `absence_supported` or `not_checked`. `not_checked` never counts as "nothing found".
-2. **Analyze.** Four specialists (traffic, configuration, intelligence, exposure) run in parallel, each a single JSON Mode model call with no tools. They see only evidence facts, delimited as untrusted data.
-3. **Validate.** Code, not a model, drops every claim that cites nothing, cites an unknown item, relies on `not_checked` evidence, or claims absence without `absence_supported` evidence. Template parameters must appear in the cited evidence. Synthesis is deterministic.
-4. **Propose.** The model may only pick a [rule template](#rule-templates) (T1–T4) and its parameters; code renders the rule, with a description prefix the broker enforces. T1, T2 and T3 start in Log, which records matches without blocking; T4, a false-positive exception, applies at once and logs what it skips. Templates that start in Log are skipped on zones that are not on an Enterprise plan (see [Requirements](#requirements)).
-5. **Dry run.** The broker sends the exact body with `?dry_run=true`. A failure ends the case without asking anyone.
-6. **Approve.** A person reviews the evidence, the exact request and a diff in the gateway UI. The gateway signs the decision with `APPROVAL_KEY`; the broker verifies it again before writing.
-7. **Observe, then promote or roll back.** After the observation window, both next steps are rendered and dry-run. A second signed decision promotes the rule to Block or rolls it back. Timeouts never escalate.
-8. **Expire.** A daily Cron opens a rollback case for every harness rule past its expiry; disabling it needs a signed approval too. The same run closes open cases whose Workflow ended without closing them.
+1. **Intake.** A Notifications webhook, an analyst's Zero Wire form or the weekly Cron opens a case. Repeated alerts fold into the open case.
+2. **Collect.** One step per source (security events, traffic baseline, rulesets, IP and ASN intel, Threat Events, the Zero Wire briefing from Radar's JSON Feed, and the managed rule IDs of the WAF rules the briefing names). Each item is redacted, stored once in R2 with its SHA-256, and indexed in D1 with a status: `match`, `no_match`, `absence_supported` or `not_checked`. `not_checked` never counts as "nothing found".
+3. **Analyze.** Four specialists (traffic, configuration, intelligence, exposure) run in parallel, each a single JSON Mode model call with no tools. They see only evidence facts, delimited as untrusted data.
+4. **Validate.** Code, not a model, drops every claim that cites nothing, cites an unknown item, relies on `not_checked` evidence, or claims absence without `absence_supported` evidence. Template parameters must appear in the cited evidence, and those that must hold together (a host, a path and a fingerprint, say) in one row of it. Synthesis is deterministic.
+5. **Propose and dry run.** The model may only pick a [rule template](#rule-templates) (T1–T4) and its parameters; code renders the rule, with a description prefix the broker enforces. T1, T2 and T3 start in Log, which records matches without blocking; T4, a false-positive exception, applies at once and logs what it skips. Templates that start in Log are skipped on zones that are not on an Enterprise plan (see [Requirements](#requirements)). The broker then sends the exact body with `?dry_run=true`. A failure ends the case without asking anyone.
+6. **Approve.** A person reviews the evidence, the exact request and a diff in the gateway UI. The gateway signs the decision with `APPROVAL_KEY`, and approvers hear about it in their chat.
+7. **Apply in Log.** The broker verifies the signature again, takes the zone's lock, checks for drift and creates the rule.
+8. **Observe, then promote or roll back.** After the observation window, both next steps are rendered and dry-run. A second signed decision promotes the rule to Block (Managed Challenge for a T2 bot-score rule) or rolls it back. Timeouts never escalate.
+9. **Expire and upkeep.** A daily Cron opens an expiry case for every harness rule past its expiry; disabling it needs a signed approval too. The same run closes open cases whose Workflow ended without closing them, and, with retention set, deletes old closed cases.
 
 ## The privilege split
 
 | Worker | Reachable from | Holds | Can |
 |---|---|---|---|
-| `secops-gateway` | The internet, through one hostname behind [Access](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/) (only the webhook path is excluded) | `WEBHOOK_SECRET`, `APPROVAL_KEY` | Open cases, show them, sign decisions. Binds only to the orchestrator. |
-| `secops-orchestrator` | The gateway's service binding only | Nothing secret | Run the Workflow, store evidence in R2 and D1, call models through AI Gateway, call the broker. No direct network access. |
-| `secops-cf-api` | The orchestrator's service binding only | `CF_READ_TOKEN`, `CF_WRITE_TOKEN`, `APPROVAL_KEY` | Fixed, validated reads. Writes only harness-owned rules (POST or PATCH, never PUT or DELETE), only with a valid signed approval, one at a time per zone, after a matching dry run, within an hourly budget. |
+| `secops-gateway` | The internet, through one hostname behind [Access](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/) (only the webhook path is excluded) | `WEBHOOK_SECRET`, `APPROVAL_KEY`, `ADMINS`, `NOTIFY_WEBHOOK_URL` | Open cases, show them, sign decisions, let admins delete closed cases, run the Cron Triggers, and post notifications to the approvers' chat. Binds only to the orchestrator. |
+| `secops-orchestrator` | The gateway's service binding only | Nothing secret | Run the Workflow, store evidence in R2 and D1, call models through AI Gateway, call the broker, and queue notifications for the gateway. No direct network access. |
+| `secops-cf-api` | The orchestrator's service binding only | `CF_READ_TOKEN`, `CF_WRITE_TOKEN`, `APPROVAL_KEY` | Fixed, validated reads. Writes only harness-owned rules (POST or PATCH, never PUT or DELETE), only with a valid signed approval, one at a time per zone, after a matching dry run, within an hourly budget and a cap on active rules. |
 
 `test/architecture` checks this split against the configuration `cf build` produces, so a change that crosses a boundary fails CI.
 
@@ -96,7 +102,8 @@ Each Worker has its own `cloudflare.config.ts`, tests and `package.json`, and is
 - Node.js 22.23+, 24.22+ or 26.12+, and npm.
 - A Cloudflare account, and zones to protect. Check the [Workflows](https://developers.cloudflare.com/workflows/reference/limits/), [Durable Objects](https://developers.cloudflare.com/durable-objects/platform/limits/) and Workers AI limits for your plan.
 - **An Enterprise zone to apply changes.** Every change starts in Log, and the [Log action is only available on Enterprise plans](https://developers.cloudflare.com/ruleset-engine/rules-language/actions/). T1, T2 and T3 start in Log, so the harness reads each zone's plan before it proposes and skips them on other plans; the case then closes as `no_action` with the reason, and you act on the findings by hand. T4 (a logged skip of one managed rule) works on any plan with managed rules. On any plan, the harness still collects evidence and reports.
-- Some inputs and templates use fields that need specific products. JA4 fingerprints (T1) and the bot score (T2) need [Bot Management](https://developers.cloudflare.com/bots/), and Threat Events needs Cloudforce One. A source you are not entitled to is recorded as `not_checked`, and a rule your zone cannot run fails its dry run.
+- **URL normalization on** (**Rules → Settings → Normalize incoming URLs** in the dashboard, on by default), so `/%6Cogin` and `/login` reach the rules as the same path. The templates also lower-case paths and accept a trailing slash, which normalization does not do.
+- Some inputs and templates use fields that need specific products. JA4 fingerprints and the bot score (T1, and T2's `bot_score_low`) need [Bot Management](https://developers.cloudflare.com/bots/), the WAF attack score class (T2's `waf_attack`, and T4's attack guard) needs a Business plan or higher, and Threat Events needs Cloudforce One. A source you are not entitled to is recorded as `not_checked`, and a rule your zone cannot run fails its dry run.
 
 ## Run it locally
 
@@ -154,7 +161,7 @@ To deploy with [Workers Builds](https://developers.cloudflare.com/workers/ci-cd/
 
 ## Rule templates
 
-A **rule template** is one fixed kind of WAF change the harness may propose. There are four. The model never writes a rule or an expression: a specialist may only name a template and give its parameters, validation checks that every parameter value appears in the evidence the specialist cited, and code renders the exact Rulesets API request from the template. You choose which templates a deployment may use with `SECOPS_ALLOWED_TEMPLATES`.
+A **rule template** is one fixed kind of WAF change the harness may propose. There are four. The model never writes a rule or an expression. A specialist may only name a template and give its parameters. Validation checks that every parameter value appears in the evidence the specialist cited, and that the values a template pairs (a host, a path and a fingerprint, say) appear together in one row of it, so the harness never rate-limits a fingerprint on a path it never requested. Code then renders the exact Rulesets API request from the template. You choose which templates a deployment may use with `SECOPS_ALLOWED_TEMPLATES`.
 
 Each template has three names:
 
@@ -162,56 +169,66 @@ Each template has three names:
 - a **full ID**, such as `T1_ratelimit_fingerprint_path`, used in `SECOPS_ALLOWED_TEMPLATES`, in the database, in the model's output and on the case page;
 - a **title**, such as "Rate limit by JA4 on one path", which the case page shows next to the full ID.
 
-| Short name | Full ID | Title (as on the case page) | Where the rule goes | Parameters | Stages |
+| Short name | Full ID | Title (as on the case page) | Where the rule goes | Parameters (those in one row) | Stages |
 |---|---|---|---|---|---|
-| **T1** | `T1_ratelimit_fingerprint_path` | Rate limit by JA4 on one path | Rate limiting rules (`http_ratelimit`) | `path`, `fingerprint` | Log → Block, or roll back |
-| **T2** | `T2_custom_rule_path_signal` | Custom rule for one path and one signal | Custom rules (`http_request_firewall_custom`) | `path`, `signal` | Log → Block, or roll back |
+| **T1** | `T1_ratelimit_fingerprint_path` | Rate limit by JA4 on one path | Rate limiting rules (`http_ratelimit`) | `host`, `path`, `fingerprint` (all three) | Log → Block, or roll back |
+| **T2** | `T2_custom_rule_path_signal` | Custom rule for one path and one signal | Custom rules (`http_request_firewall_custom`) | `host`, `path` (both), `signal` | Log → Block or Managed Challenge, or roll back |
 | **T3** | `T3_managed_rule_override` | Run one managed rule in Log, then Block | Managed rules (`http_request_firewall_managed`) | `managedRulesetId`, `ruleId` | Log → Block, or roll back |
-| **T4** | `T4_false_positive_exception` | Skip one managed rule on one path (false positive) | Managed rules (`http_request_firewall_managed`) | `path`, `managedRulesetId`, `ruleId` | Applies at once (logged) → roll back |
+| **T4** | `T4_false_positive_exception` | Skip one managed rule on one path (false positive) | Managed rules (`http_request_firewall_managed`) | `host`, `path`, `ruleId` (all three), `managedRulesetId` | Applies at once (logged) → roll back |
 
 ### Terms
 
 - **Harness rule.** A rule the harness created. Its description starts with `[secops-harness]` and names the case, and its `ref` is `secops-<proposalId>`. The broker changes only harness rules, never yours, and never deletes a rule: rolling back disables it.
 - **Log stage.** The first stage of T1, T2 and T3: the rule is live with the Log action, so it records the requests it matches and blocks none. It runs for the observation window (`SECOPS_OBSERVATION_WINDOW`, one hour by default), after which the harness collects what it matched (`ev-impact`).
-- **Block stage (promotion).** The same rule, changed from Log to Block, after a second signed decision. Nothing else in the rule may change: the broker refuses any other difference.
+- **Promotion.** The same rule, changed from Log to Block (or to Managed Challenge, for T2's `bot_score_low`), after a second signed decision. The action is fixed in code per template and signal; nothing else in the rule may change, and the broker refuses any other difference. A new rule can never start out blocking or challenging.
 - **Rollback.** The rule is disabled (`enabled: false`), after a signed decision. Rejecting promotion instead keeps the rule in Log until it expires.
 - **Expiry.** Every harness rule expires after `SECOPS_RULE_TTL_DAYS` (14 days by default). The daily upkeep then opens an `expiry` case that proposes disabling it, which needs a signed approval like any other change.
-- **Path.** Taken verbatim from the evidence. An exact match (`http.request.uri.path eq "/login"`), or a prefix match when it ends in `/` (`"/api/"` covers `/api/login`). The root, `/`, is always an exact match: it means the home page, never the whole zone.
+- **Host.** Every template but T3 is scoped to one hostname from the evidence (`http.host eq "shop.example.com"`), never to the whole zone.
+- **Path.** Taken from the evidence, in one of two forms:
+  - **Tight** (T1, T2, which tighten protection): case-insensitive, and with or without a trailing slash, so `/Login` and `/login/` cannot slip past a rule on `/login` (`lower(http.request.uri.path) in {"/login" "/login/"}`). A path ending in `/` is a prefix (`"/api/"` covers `/api/login`). The root, `/`, always means the home page only, never the whole zone.
+  - **Exact** (T4, which loosens protection): that one path, as written, and never a prefix (`http.request.uri.path eq "/search"`).
+- **Active rule cap.** The broker refuses a new rule while the zone already holds `SECOPS_MAX_ACTIVE_RULES_PER_PHASE` enabled harness rules in that phase (10 by default), so cases cannot exhaust the zone's rule quota. Roll one back to make room.
 
 ### T1: Rate limit by JA4 on one path
 
-- **Fits:** many requests from one client implementation (one TLS fingerprint, JA4) to one path: credential stuffing on `/login`, scraping one endpoint, a scanner hammering one URL.
-- **Rule:** a rate limiting rule matching `http.request.uri.path eq "<path>" and cf.bot_management.ja4 eq "<fingerprint>"`, counted per fingerprint per Cloudflare data center. The thresholds are fixed in code, never chosen by a model: more than 30 requests in 60 seconds.
-- **Log stage:** requests over the threshold are recorded, none blocked. **Block stage:** requests over the threshold are blocked for 10 minutes.
-- **Needs:** Enterprise (the Log action on rate limiting rules) and Bot Management (the JA4 field).
-- **Recommended by:** the traffic specialist.
+- **Fits:** many automated requests from one client implementation (one TLS fingerprint, JA4) to one path on one host: credential stuffing on `/login`, scraping one endpoint, a scanner hammering one URL.
+- **Rule:** a rate limiting rule matching the host, the path (tight), the fingerprint, and `cf.bot_management.score lt 30 and not cf.bot_management.verified_bot`, counted per fingerprint per Cloudflare data center. A JA4 is shared by every user of the same browser build, so the bot score keeps people who happen to share the attacker's fingerprint out of the count. The thresholds come from configuration, never from a model: by default, more than 30 requests in 60 seconds (`SECOPS_T1_REQUESTS`, `SECOPS_T1_PERIOD`).
+- **Log stage:** requests over the threshold are recorded, none blocked. **Block stage:** they are blocked for `SECOPS_T1_TIMEOUT` (10 minutes by default).
+- **Needs:** Enterprise (the Log action on rate limiting rules) and Bot Management (the JA4 field and the bot score).
+- **Recommended by:** the traffic specialist, from a row of `ev-security-events-joint`.
 
 ### T2: Custom rule for one path and one signal
 
 - **Fits:** attack traffic on one path that a Cloudflare detection already scores, where the fingerprint varies (so T1 cannot pin it down).
-- **Rule:** a custom rule matching the path and one of two fixed signals, each written in code:
-  - `waf_attack_score`: `cf.waf.score.class in {"attack" "likely_attack"}`, the requests WAF attack score classifies as attacks.
-  - `bot_score_low`: `cf.bot_management.score lt 30 and not cf.bot_management.verified_bot`, likely automated clients that are not verified bots such as search engines.
-- **Log stage:** matching requests are recorded. **Block stage:** they are blocked.
+- **Rule:** a custom rule matching the host, the path (tight) and one of two fixed signals, each written in code with its own promotion:
+  - `waf_attack`: `cf.waf.score.class eq "attack"`, the requests WAF attack score rates 1–20. Promotes to **Block**. The `likely_attack` class (21–50) is left out: Cloudflare advises against blocking on it alone.
+  - `bot_score_low`: `cf.bot_management.score lt 30 and not cf.bot_management.verified_bot and not cf.bot_management.static_resource`, likely automated clients that are not verified bots such as search engines, on anything but static files. Promotes to **Managed Challenge**, as Cloudflare recommends for this score range; the case page warns that API and mobile clients cannot pass a challenge.
+- **Log stage:** matching requests are recorded. **Promotion:** they are blocked or challenged.
 - **Needs:** Enterprise (the Log action on custom rules), and the product behind the signal: WAF attack score, or Bot Management for the bot score.
 - **Recommended by:** the traffic specialist.
 
 ### T3: Run one managed rule in Log, then Block
 
-- **Fits:** a Cloudflare managed rule that targets the attack (for example a CVE named in a Zero Wire briefing) is in a managed ruleset the zone deploys, but does not block: its default action is Log and your deployment does not override it, it is not enabled, or the events show it only logging.
-- **Rule:** a separate execute rule, owned by the harness, that runs the managed ruleset with every rule disabled except that one, on all requests, with the action Log. Your own deployment of the managed ruleset is not touched.
+- **Fits:** a rule of the Cloudflare Managed Ruleset that targets the attack (for example a CVE named in a Zero Wire briefing) does not block: its default action is Log and your deployment leaves it so, it is not enabled by default, or the events show it only logging.
+- **Rule:** a separate execute rule, owned by the harness, that runs the Cloudflare Managed Ruleset with every rule disabled except that one, with the action Log. It runs exactly where your own deployment runs the ruleset: it copies the expression of your enabled execute rules (joined with `or` when there are several), never "all requests". Your own deployment is not touched.
 - **Log stage:** requests the managed rule matches are recorded. **Block stage:** the same rule blocks them.
-- **Refused when:** the managed ruleset is not deployed on the zone, or a harness rule already runs that managed rule. When the managed rule already blocks, as it does for most Zero Wire briefings, the specialists report the CVE as covered and recommend nothing.
-- **Needs:** Enterprise (the Log action on managed rules), and the managed ruleset deployed on the zone.
+- **Refused when:**
+  - the ruleset is not the Cloudflare Managed Ruleset. OWASP Core rules only add to an anomaly score, so one of them run alone never acts;
+  - the ruleset is not deployed on the zone, or the evidence does not list all its rules or the scope of your deployment;
+  - your deployment already overrides that rule (disables it, or sets its action). That is your team's decision, and the case says to change it there;
+  - a harness rule already runs that managed rule.
+
+  When the managed rule already blocks, as it does for most Zero Wire briefings, the specialists report the CVE as covered and recommend nothing.
+- **Needs:** Enterprise (the Log action on managed rules), and the Cloudflare Managed Ruleset deployed on the zone.
 - **Recommended by:** the configuration and exposure specialists.
 
 ### T4: Skip one managed rule on one path (false positive)
 
-- **Fits:** a managed rule blocks legitimate requests to one path, and the evidence shows it.
-- **Rule:** a skip rule for that one managed rule on that one path, placed just before your execute rule for the managed ruleset, with logging on. Every other managed rule still applies on that path, and the skipped rule still applies everywhere else.
-- **Applies at once.** This is the only template that loosens protection, so it has no Log stage: on approval the exception is live, and each skipped request is logged. There is no Block stage either; its next steps are rollback or expiry.
+- **Fits:** a managed rule blocks legitimate requests to one path on one host, and one row of `ev-security-events-joint` shows that rule acting on that host and path.
+- **Rule:** a skip rule for that one managed rule on that host and exact path, placed just before your execute rule for the managed ruleset, with logging on. On Business and Enterprise, requests WAF attack score classifies as attacks are never skipped (`and cf.waf.score.class ne "attack"`). Every other managed rule still applies on that path, and the skipped rule still applies everywhere else.
+- **Applies at once.** This is the only template that loosens protection, so it has no Log stage: on approval the exception is live, and each skipped request is logged. After the observation window, the harness collects what it skipped (`ev-impact`) and offers a rollback. There is no Block stage; its next steps are rollback or expiry.
 - **Offered only** when the case is classified `false_positive`, and never for an attack.
-- **Needs:** managed rules on the zone; it works on any plan that has them.
+- **Needs:** managed rules on the zone; it works on any plan that has them (the attack guard needs Business or higher).
 - **Recommended by:** the configuration specialist.
 
 ### Which template a case gets
@@ -233,6 +250,7 @@ Build variables (set when building; unset or empty means the default):
 | `SECOPS_ACCOUNT_ID` | broker, gateway | empty | Needed for Intel and Threat Events reads. The gateway uses it only so dashboard links open this account directly instead of the account picker |
 | `SECOPS_BROKER_MODE` | broker | `read_only` | `read_only` → `dry_run` → `apply` |
 | `SECOPS_MAX_CHANGES_PER_ZONE_PER_HOUR` | broker | `3` | Change budget per zone; rollbacks are always allowed |
+| `SECOPS_MAX_ACTIVE_RULES_PER_PHASE` | broker | `10` | The most enabled harness rules one zone may hold in one phase (1–50). A new rule past it is refused until one is rolled back; promotions and rollbacks are always allowed. Keep it under your plan's quota (Business allows 5 rate limiting rules) |
 | `SECOPS_AI_GATEWAY_ID` | orchestrator | `secops` | AI Gateway for every model call |
 | `SECOPS_AI_MODEL` | orchestrator | `@cf/meta/llama-3.3-70b-instruct-fp8-fast` | Must support [JSON Mode](https://developers.cloudflare.com/workers-ai/features/json-mode/); reasoning models such as `@cf/deepseek-ai/deepseek-v4.1-flash-1017` and `@cf/zai-org/glm-5.3` work too |
 | `SECOPS_AI_REASONING_EFFORT` | orchestrator | empty | `reasoning_effort` for reasoning models, for example `low`; empty means the model's default (`high` for DeepSeek V4.1 Flash, `max` for GLM 5.3). Reasoning is spent from the 16,384-token output budget; an analysis rejected with "stopped at its output limit" means the effort is too high |
@@ -242,6 +260,9 @@ Build variables (set when building; unset or empty means the default):
 | `SECOPS_APPROVAL_TIMEOUT` | orchestrator | `24 hours` | No decision in time means no. At most 7 days: the broker keeps a dry run for 7 days |
 | `SECOPS_PROMOTION_TIMEOUT` | orchestrator | `72 hours` | No decision in time leaves the rule in Log. At most 7 days |
 | `SECOPS_RULE_TTL_DAYS` | orchestrator | `14` | After this, the daily check proposes disabling the rule |
+| `SECOPS_T1_REQUESTS` | orchestrator | `30` | T1's threshold: requests per period, per fingerprint per data center (1–1000000) |
+| `SECOPS_T1_PERIOD` | orchestrator | `60` | T1's counting period in seconds; one of the [periods the API accepts](https://developers.cloudflare.com/waf/rate-limiting-rules/parameters/) (10, 15, 20, 30, 40, 45, 60, 90, 120, 180, 240, 300, 480, 600, 900, 1200, 1800, 2400, 3600, 65535, 86400; your plan may allow fewer, and the dry run refuses the rest) |
+| `SECOPS_T1_TIMEOUT` | orchestrator | `600` | How long T1 blocks a fingerprint once promoted, in seconds; same values as the period |
 | `SECOPS_FOUR_EYES` | orchestrator, gateway | `true` | Whoever opened a case cannot approve it. It covers Zero Wire cases, which a person opens; alert, scheduled and expiry cases are opened by the harness, so one approver suffices for them either way. The gateway reads it only to show the right hint |
 | `SECOPS_RETENTION_DAYS` | orchestrator | empty | Delete closed cases, with their evidence, this many days after they closed (1–3650). Empty or `0` means never. See [Retention](#retention) |
 | `SECOPS_GATEWAY_HOSTNAME` | gateway | empty | Custom domain for the gateway; empty means no public hostname |
@@ -260,7 +281,7 @@ The broker holds two account-owned tokens (**Manage Account → Account API Toke
 | Scope | Permission | Used for |
 |---|---|---|
 | Zone | Zone WAF: Read | `ev-rules-*`: the custom, managed and rate limiting rules (Rulesets API) |
-| Zone | Analytics: Read, or *Zone Observability: Read* where the dashboard lists that instead | `ev-security-events`, `ev-traffic-baseline`, `ev-impact` (GraphQL Analytics) |
+| Zone | Analytics: Read, or *Zone Observability: Read* where the dashboard lists that instead | `ev-security-events`, `ev-security-events-joint`, `ev-traffic-baseline`, `ev-impact` (GraphQL Analytics) |
 | Zone | Zone: Read | The zone's plan, so templates the plan cannot run are skipped. Without it the plan reads as unknown and the dry run refuses them instead |
 | Account | Account Analytics: Read | GraphQL Analytics |
 | Account | Intel: Read | `ev-intel-ip-*`, `ev-intel-asn-*` |
@@ -300,7 +321,7 @@ Move one stage at a time, and only when the reports match what your team would h
 1. **Report only** (the default). Set `SECOPS_MANAGED_ZONES` and `CF_READ_TOKEN`. Cases collect, analyze and report; nothing is proposed.
 2. **Proposals with dry runs.** Set `SECOPS_PROPOSALS_ENABLED=true`, allow one template (`SECOPS_ALLOWED_TEMPLATES`), list the approvers (`SECOPS_APPROVERS`), set `SECOPS_BROKER_MODE=dry_run` and add `CF_WRITE_TOKEN`. Set `NOTIFY_WEBHOOK_URL` so approvers hear about proposals. Dry runs use the write token but change nothing. An approval is *rehearsed*: the broker verifies its signature, the request it covers, its expiry and the dry run, checks the live rule for drift, writes nothing, and the case closes as `no_action` with "the broker is in dry_run mode". A few clean rehearsals prove that `APPROVAL_KEY` matches across the Workers before anything can change.
 3. **Apply in Log.** Set `SECOPS_BROKER_MODE=apply`. Approved rules are created in Log only.
-4. **Promotion.** After observation, a second signed decision promotes a rule to Block or rolls it back. Enable more templates one at a time.
+4. **Promotion.** After observation, a second signed decision promotes a rule to Block (or Managed Challenge) or rolls it back. Enable more templates one at a time.
 
 After each closed case, a person may add a short lesson to `workers/orchestrator/LESSONS.md`; the analysis reads it as context on the next deploy.
 
@@ -342,7 +363,9 @@ Tests run offline with the [Workers Vitest integration](https://developers.cloud
 
 These depend on a real account and were not exercised by the offline tests. The dry run catches most of them before anything changes.
 
-- The GraphQL dimension names used for JA4 in security events.
+- The GraphQL dimension names used for JA4 in security events, and the joint groupings (host, path and JA4; host, path, rule and action) behind `ev-security-events-joint`.
+- `lower()` with an `in {…}` set and `starts_with()` in rate limiting rule expressions, and a rate limiting rule promoted from Log to `managed_challenge` keeping its `mitigation_timeout`.
+- T3's `ev-impact` filters on the managed rule ID, so it counts that rule's matches from your own deployment as well as the harness rule's. The case page says so.
 - Where each Notifications alert type puts the zone in `data`. The gateway reads `zone_tag` or `zone_id` and falls back to `?zone=` on the webhook URL.
 - The zone plan comes from `plan.legacy_id` in `GET /zones/{zone_id}`, which the API marks as deprecated. If it disappears, the plan reads as unknown and no template is skipped; the dry run still refuses Log on other plans.
 - The Deploy button with this three-Worker `cf` project.

@@ -55,10 +55,13 @@ const BODY_KEYS = new Set([
 
 /** Actions per phase. `execute` and `skip` are further restricted to the T3 and T4 shapes. */
 const PHASE_ACTIONS: Record<RulesetPhase, readonly string[]> = {
-	http_request_firewall_custom: ["log", "block"],
-	http_ratelimit: ["log", "block"],
+	http_request_firewall_custom: ["log", "block", "managed_challenge"],
+	http_ratelimit: ["log", "block", "managed_challenge"],
 	http_request_firewall_managed: ["execute", "skip"],
 };
+
+/** What a promotion may switch a Log rule to. */
+const ENFORCING_ACTIONS = ["block", "managed_challenge"];
 
 export interface RuleBody {
 	description: string;
@@ -125,11 +128,11 @@ function assertSkipShape(body: RuleBody): void {
 	}
 }
 
-/** Whether the rendered rule would block traffic. */
-export function isBlocking(phase: RulesetPhase, body: RuleBody): boolean {
+/** Whether the rendered rule would act on traffic: block it, or challenge it. */
+export function isEnforcing(phase: RulesetPhase, body: RuleBody): boolean {
 	if (body.enabled === false) return false;
 	if (phase === "http_request_firewall_managed") return body.action === "execute" && managedOverrideAction(body) === "block";
-	return body.action === "block";
+	return ENFORCING_ACTIONS.includes(body.action);
 }
 
 /**
@@ -161,13 +164,30 @@ export function assertAllowed(change: RuleChange, settings: BrokerSettings): Rul
 		// Creating a rule: only in the first stage, never blocking, and named after this proposal.
 		if (change.stage !== "log") throw policy("new rules are only created in the log stage");
 		if (body.ref !== `secops-${change.proposalId}`) throw policy("ref must be secops-<proposalId> for a new rule");
-		if (isBlocking(change.phase, body)) throw policy("a new rule must not block; it starts in Log");
+		if (isEnforcing(change.phase, body)) throw policy("a new rule must not block or challenge; it starts in Log");
 	} else {
 		if (change.stage === "log") throw policy("the log stage only creates rules");
 		if (body.position !== undefined) throw policy("position is only allowed when creating a rule");
-		if (change.stage === "rollback" && isBlocking(change.phase, body)) throw policy("a rollback must not block");
+		if (change.stage === "rollback" && isEnforcing(change.phase, body)) throw policy("a rollback must not block or challenge");
 	}
 	return body;
+}
+
+const isHarness = (rule: LiveRule, settings: BrokerSettings) => Boolean(rule.description?.startsWith(settings.prefix) && /^secops-/.test(rule.ref ?? ""));
+
+/**
+ * A new rule is refused once the phase already holds MAX_ACTIVE_RULES_PER_PHASE enabled
+ * harness rules: plans cap rules per phase, and the team's own rules need the room. Promotion
+ * and rollback change an existing rule, so they are never refused here.
+ */
+export function assertRuleCap(change: RuleChange, live: LiveRuleset, settings: BrokerSettings): void {
+	if (change.ruleId !== undefined) return;
+	const active = (live.rules ?? []).filter((r) => r.enabled !== false && isHarness(r, settings)).length;
+	if (active >= settings.maxActiveRulesPerPhase) {
+		throw policy(
+			`the ${change.phase} phase already holds ${active} enabled harness rules (MAX_ACTIVE_RULES_PER_PHASE is ${settings.maxActiveRulesPerPhase}); roll one back first`,
+		);
+	}
 }
 
 export function findRule(ruleset: LiveRuleset, predicate: (rule: LiveRule) => boolean): LiveRule | undefined {
@@ -183,7 +203,7 @@ export function assertOwnership(change: RuleChange, body: RuleBody, live: LiveRu
 	if (change.ruleId === undefined) return;
 	const rule = findRule(live, (r) => r.id === change.ruleId);
 	if (!rule) throw policy(`rule ${change.ruleId} does not exist in the ruleset`);
-	if (!rule.description?.startsWith(settings.prefix) || !/^secops-/.test(rule.ref ?? "")) {
+	if (!isHarness(rule, settings)) {
 		throw policy(`rule ${change.ruleId} was not created by the harness`);
 	}
 	if (rule.ref !== body.ref) throw policy("a PATCH must keep the rule's ref");
@@ -248,8 +268,8 @@ export function assertPatchShape(change: RuleChange, body: RuleBody, live: LiveR
 			if (live.action !== "execute" || overrideAction(live) !== "log" || overrideAction(body) !== "block") {
 				throw policy("a promotion may only change the managed rule override from log to block");
 			}
-		} else if (live.action !== "log" || body.action !== "block") {
-			throw policy("a promotion may only change the action from log to block");
+		} else if (live.action !== "log" || !ENFORCING_ACTIONS.includes(body.action)) {
+			throw policy("a promotion may only change the action from log to block or managed_challenge");
 		}
 		return;
 	}

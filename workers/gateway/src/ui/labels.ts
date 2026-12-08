@@ -8,6 +8,7 @@ import {
 	type CaseTrigger,
 	type Classification,
 	type EvidenceStatus,
+	type Proposal,
 } from "@secops/shared";
 import { html, type SafeHtml } from "./html.ts";
 
@@ -116,4 +117,16 @@ export function duration(fromIso: string, toIso: string): string {
 	const m = Math.floor(s / 60);
 	if (m < 60) return `${m}m ${String(s % 60).padStart(2, "0")}s`;
 	return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
+}
+
+/**
+ * What a promotion switches the rule to: "Managed Challenge" for T2's bot score signal,
+ * "Block" otherwise. Read from the exact request, which is what the approver signs.
+ */
+export function promotionTarget(p: Pick<Proposal, "body">): "Block" | "Managed Challenge" {
+	try {
+		return (JSON.parse(p.body) as { action?: unknown }).action === "managed_challenge" ? "Managed Challenge" : "Block";
+	} catch {
+		return "Block";
+	}
 }

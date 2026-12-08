@@ -43,12 +43,25 @@ export const SECURITY_EVENT_DIMENSIONS = [
 export type SecurityEventDimension = (typeof SECURITY_EVENT_DIMENSIONS)[number];
 
 /**
+ * Joint groupings securityEvents also reports: the top combinations of these dimensions
+ * together. A template that takes several parameters (a host, a path and a JA4, say) needs
+ * them to occur in one row, which separate top lists cannot show.
+ */
+export const SECURITY_EVENT_JOINT_GROUPS = {
+	hostPathJa4: ["clientRequestHTTPHost", "clientRequestPath", "ja4"],
+	hostPathRule: ["clientRequestHTTPHost", "clientRequestPath", "ruleId", "action"],
+} as const satisfies Record<string, readonly SecurityEventDimension[]>;
+export type SecurityEventJointGroup = keyof typeof SECURITY_EVENT_JOINT_GROUPS;
+
+/**
  * securityEvents: the true number of events in the window, and the top values of each
  * dimension on its own. Shares are taken against `total`, not against the top rows.
  */
 export interface SecurityEventsBody {
 	total: number;
 	top: Record<SecurityEventDimension, Array<{ count: number; dimensions: Record<string, string | number | null> }>>;
+	/** The top combinations of each joint grouping. */
+	joint: Record<SecurityEventJointGroup, Array<{ count: number; dimensions: Record<string, string | number | null> }>>;
 }
 
 export interface SecurityEventsQuery {

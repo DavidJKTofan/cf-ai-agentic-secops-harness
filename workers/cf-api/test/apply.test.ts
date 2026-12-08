@@ -272,6 +272,31 @@ describe("promotion and rollback", () => {
 		expect(api.writes.filter((w) => w.method === "PATCH" && !w.dryRun).map((w) => w.body)).toEqual([promote.body, rollback.body]);
 	});
 
+	it("promotes a Log rule to Managed Challenge, and nothing else", async () => {
+		const zone = ZONES[10]!;
+		const create = createChange(zone);
+		const created = await broker.apply(create, await dryRunAndApprove(create));
+		const ruleset = api.rulesets.get(`${zone}:http_ratelimit`)!;
+		const promote: RuleChange = {
+			...create,
+			proposalId: uuid(),
+			stage: "block",
+			ruleId: created.ruleId,
+			baseVersion: created.version!,
+			body: rateLimitBody(create.caseId, create.proposalId, "managed_challenge"),
+		};
+		await broker.apply(promote, await dryRunAndApprove(promote));
+		expect(ruleset.rules.find((r) => r.id === created.ruleId)!.action).toBe("managed_challenge");
+		// Any other target action is refused, even with a valid approval.
+		const other = { ...promote, proposalId: uuid(), body: rateLimitBody(create.caseId, create.proposalId, "js_challenge" as never) };
+		await expect(broker.dryRun(other)).rejects.toThrow(/action js_challenge is not allowed/);
+	});
+
+	it("refuses to create a rule that starts with Managed Challenge", async () => {
+		const base = createChange(ZONES[10]!);
+		await expect(broker.dryRun({ ...base, body: rateLimitBody(base.caseId, base.proposalId, "managed_challenge") })).rejects.toThrow(/must not block or challenge/);
+	});
+
 	it("does not fail on drift when an earlier attempt PATCHed the rule but failed before recording it", async () => {
 		const zone = ZONES[7]!;
 		const create = createChange(zone);
@@ -345,6 +370,23 @@ describe("promotion and rollback", () => {
 		ruleset.rules.push({ ...JSON.parse(base.body), id: "e".repeat(32) });
 		const rollback = { ...base, stage: "rollback" as const, ruleId: "e".repeat(32), body: rateLimitBody(base.caseId, base.proposalId, "block") };
 		await expect(broker.dryRun(rollback)).rejects.toThrow(/a rollback must not block/);
+	});
+});
+
+describe("active rule cap", () => {
+	it("refuses a new rule once the phase holds MAX_ACTIVE_RULES_PER_PHASE enabled harness rules", async () => {
+		const zone = ZONES[11]!;
+		const ruleset = api.rulesets.get(`${zone}:http_ratelimit`)!;
+		for (let i = 0; i < 10; i++) {
+			ruleset.rules.push({ id: i.toString(16).padStart(32, "f"), ref: `secops-${uuid()}`, description: "[secops-harness] case x – rule", action: "log", enabled: true });
+		}
+		// The team's own rules and disabled harness rules do not count.
+		ruleset.rules.push({ id: "e".repeat(32), ref: "team", description: "Team rule", action: "block", enabled: true });
+		const change = createChange(zone);
+		await expect(broker.dryRun(change)).rejects.toThrow(/already holds 10 enabled harness rules \(MAX_ACTIVE_RULES_PER_PHASE is 10\)/);
+		expect(api.writes).toHaveLength(0);
+		ruleset.rules[0]!.enabled = false;
+		await expect(broker.dryRun(change)).resolves.toEqual({ dryRun: true });
 	});
 });
 

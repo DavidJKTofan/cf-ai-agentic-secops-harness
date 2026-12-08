@@ -7,7 +7,7 @@ import type { AuditEvent, CaseView, EvidenceItem, EvidenceView, Proposal } from 
 import { decisionForm } from "./approvals.ts";
 import { prettyJson, renderDiff } from "./diff.ts";
 import { html, path, shortHash, when, type SafeHtml } from "./html.ts";
-import { ago, CLASSIFICATION_LABELS, classificationBadge, duration, evidenceBadge, isAwaitingDecision, isWorking, OUTCOME_LABELS, outcomeBadge, statusBadge, TRIGGER_LABELS } from "./labels.ts";
+import { ago, CLASSIFICATION_LABELS, classificationBadge, duration, evidenceBadge, isAwaitingDecision, isWorking, OUTCOME_LABELS, outcomeBadge, promotionTarget, statusBadge, TRIGGER_LABELS } from "./labels.ts";
 import { listHref } from "./cases.ts";
 import { briefingLink, dashZone, ext, itemLinks, linkify, sourceLinkList, sourceLinks, workflowInstanceUrl, workflowUrl, type LinkContext } from "./links.ts";
 import { isApplyingDecision, outcomeSummary, TEMPLATE_LABELS, type Viewer } from "./next-steps.ts";
@@ -282,7 +282,7 @@ function proposal(v: CaseView, p: Proposal, isPending: boolean, viewer: Viewer):
 			? html`<span class="badge bad">failed</span> <span class="bad">${p.dryRunError}</span>`
 			: html`<span class="muted">not run</span>`;
 	return html`<section class="proposal" id="${`proposal-${p.id}`}">
-<h3>${p.stage === "log" ? "Deploy in Log" : p.stage === "block" ? "Promote to Block" : "Roll back"} · ${TEMPLATE_LABELS[p.template]} <code>${p.template}</code>${isPending ? html` <span class="badge warn">waiting for a decision</span>` : ""}</h3>
+<h3>${p.stage === "log" ? "Deploy in Log" : p.stage === "block" ? `Promote to ${promotionTarget(p)}` : "Roll back"} · ${TEMPLATE_LABELS[p.template]} <code>${p.template}</code>${isPending ? html` <span class="badge warn">waiting for a decision</span>` : ""}</h3>
 <dl class="meta">
 <dt>Operation</dt><dd>${p.operation === "create_rule" ? "POST a new rule" : "PATCH an existing rule"} in <code>${p.phase}</code></dd>
 <dt>Ruleset</dt><dd><code>${p.rulesetId}</code> at version ${p.baselineVersion}</dd>

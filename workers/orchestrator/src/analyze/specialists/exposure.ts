@@ -2,7 +2,7 @@ import type { SpecialistDefinition } from "./types.ts";
 
 export const exposure: SpecialistDefinition = {
 	name: "exposure",
-	promptVersion: "exposure-v4",
+	promptVersion: "exposure-v5",
 	sources: ["zero_wire", "rulesets_api", "security_analytics"],
 	templates: ["T3_managed_rule_override"],
 	appliesTo: (trigger) => trigger === "zero_wire",
@@ -22,7 +22,8 @@ defaultAction and overriddenOnZone. A name in unmatched has no rule ID.
 If a matched rule is deployed but not blocking (defaultAction log and overriddenOnZone
 false, or the events show it only logging), you may recommend T3_managed_rule_override
 with {"managedRulesetId", "ruleId"} copied from that one entry of matches, and cite
-ev-zero-wire-rules. Never infer a rule ID from a rule's name, never pair a ruleId with
+ev-zero-wire-rules. Only rules of the Cloudflare Managed Ruleset
+(efb7b8c949ac4650a09736fc376e9aee) qualify: OWASP Core rules only add to a score. Never infer a rule ID from a rule's name, never pair a ruleId with
 another entry's managedRulesetId, and do not use an ID that appears only in the
 briefing's text (ruleIdsMentioned).`,
 };

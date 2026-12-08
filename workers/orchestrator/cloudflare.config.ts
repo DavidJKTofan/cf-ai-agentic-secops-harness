@@ -52,6 +52,10 @@ export default defineConfig({
 			APPROVAL_TIMEOUT: bindings.text(setting("SECOPS_APPROVAL_TIMEOUT", "24 hours")),
 			PROMOTION_TIMEOUT: bindings.text(setting("SECOPS_PROMOTION_TIMEOUT", "72 hours")),
 			RULE_TTL_DAYS: bindings.text(setting("SECOPS_RULE_TTL_DAYS", "14")),
+			// T1's rate limit: requests per period, the period and the mitigation timeout (seconds).
+			T1_REQUESTS: bindings.text(setting("SECOPS_T1_REQUESTS", "30")),
+			T1_PERIOD: bindings.text(setting("SECOPS_T1_PERIOD", "60")),
+			T1_TIMEOUT: bindings.text(setting("SECOPS_T1_TIMEOUT", "600")),
 			// Closed cases older than this many days are deleted, with their evidence, by the daily upkeep. Empty or 0: never.
 			RETENTION_DAYS: bindings.text(setting("SECOPS_RETENTION_DAYS", "")),
 			// Reject approvals by the person who opened the case.

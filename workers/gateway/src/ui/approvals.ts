@@ -21,15 +21,17 @@ import { isSameOrigin, readForm, redirect } from "../http.ts";
 import { caseDetail } from "./case-detail.ts";
 import { html, path, type SafeHtml } from "./html.ts";
 import { errorPage, page } from "./layout.ts";
+import { promotionTarget } from "./labels.ts";
 import { linkContext } from "./links.ts";
 import type { Viewer } from "./next-steps.ts";
 
 const MAX_FORM_BYTES = 8 * 1024;
 const MAX_NOTE = 500;
 
-function approveLabel(view: CaseView, stage: Stage): string {
+function approveLabel(view: CaseView, p: Proposal): string {
+	const stage: Stage = p.stage;
 	if (stage === "log") return "Approve: deploy in Log";
-	if (stage === "block") return "Approve: promote to Block";
+	if (stage === "block") return `Approve: promote to ${promotionTarget(p)}`;
 	return view.trigger === "expiry" ? "Approve: disable the expired rule" : "Approve: roll back";
 }
 
@@ -40,7 +42,7 @@ export function decisionForm(view: CaseView, p: Proposal, viewer: Viewer): SafeH
 <input type="hidden" name="stage" value="${p.stage}">
 <input type="hidden" name="requestSha256" value="${p.requestSha256}">
 <label>Note <input name="note" maxlength="${MAX_NOTE}" size="40"></label>
-<button type="submit" name="decision" value="approve"${p.dryRunOk ? html`` : html` disabled`}>${approveLabel(view, p.stage)}</button>
+<button type="submit" name="decision" value="approve"${p.dryRunOk ? html`` : html` disabled`}>${approveLabel(view, p)}</button>
 <button type="submit" name="decision" value="reject">${p.stage === "log" || view.trigger === "expiry" ? "Reject" : "Reject (keep in Log)"}</button>
 </form>
 ${own ? html`<p class="muted">You opened this case. With four-eyes on, you can reject but not approve.</p>` : ""}`;

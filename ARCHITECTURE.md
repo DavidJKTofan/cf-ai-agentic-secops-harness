@@ -6,6 +6,7 @@ For setup, configuration and rollout, see the [README](README.md).
 
 - [What the harness is](#what-the-harness-is)
 - [Design principles](#design-principles)
+- [Why not the Agents SDK](#why-not-the-agents-sdk)
 - [Reference architecture](#reference-architecture)
 - [Why the model never sees a secret](#why-the-model-never-sees-a-secret)
 - [A case, stage by stage](#a-case-stage-by-stage)
@@ -18,7 +19,11 @@ For setup, configuration and rollout, see the [README](README.md).
 
 ## What the harness is
 
-The harness is an ordinary application, not an autonomous agent. It is agentic where that helps, with specialist models analyzing evidence, and deterministic everywhere else. It is three Workers, one Workflow, a Durable Object, a D1 database and an R2 bucket, in one repository:
+The harness is an ordinary application, not an autonomous agent. It is agentic where that helps, with specialist models analyzing evidence, and deterministic everywhere else. It is three Workers, one Workflow, a Durable Object, a D1 database and an R2 bucket, in one repository.
+
+> **"Harness" here is not an Agents SDK harness.** In the [Agents SDK](https://developers.cloudflare.com/agents/), a [harness](https://developers.cloudflare.com/agents/concepts/harness/) is a model in a loop: the model picks the next step and calls tools until it is done. Here, as in Cloudflare's blog post below, the harness is the deterministic code around the models. Code runs the loop, and the models only answer. See [Why not the Agents SDK](#why-not-the-agents-sdk).
+
+In short:
 
 - **Code runs the loop.** Deterministic TypeScript decides what to collect, what to send to a model, what counts as a valid answer and what may happen next.
 - **The model is one function inside the loop.** Evidence goes in, structured claims come out. It has no tools, no network access and no credentials.
@@ -41,6 +46,30 @@ These come from Cloudflare's post [Building an evidence-grounded agentic securit
 - **A prompt is not a boundary.** Code and credentials enforce permissions, allowed actions and output formats.
 - **Nothing deploys itself.** The harness proposes. A named person approves and stays accountable.
 
+## Why not the Agents SDK
+
+The [Agents SDK](https://developers.cloudflare.com/agents/) runs each agent as a Durable Object, with a [harness](https://developers.cloudflare.com/agents/harnesses/) such as Pi or Think driving a model that calls tools. Cases here run as a [Workflow](https://developers.cloudflare.com/workflows/) instead, because the principles above need code, not the model, to decide each step.
+
+| | This harness (Workflow) | An Agents SDK harness |
+|---|---|---|
+| Who picks the next step | Code | The model |
+| A prompt injection can | Produce a wrong answer, which validation drops | Steer which tools the model calls |
+| Re-running a case | Uses the same evidence package | May collect different evidence |
+| Deleting a case | One path removes everything (R2 and D1) | Pi cannot delete a conversation yet |
+| Maturity | Workflows, D1 and R2 are generally available | Pi Durable and Think are experimental; Pi upgrades are one-way |
+| Privilege split | The orchestrator has no routes | A chat agent needs a route |
+
+Maturity as of December 2026; check the [Pi](https://developers.cloudflare.com/agents/harnesses/pi/) and [Think](https://developers.cloudflare.com/agents/harnesses/think/) pages for the current state.
+
+**What the Agents SDK would add:**
+
+- **Interactive investigation.** An analyst could ask follow-up questions about a case in chat.
+- **A live UI.** Case progress pushed over WebSockets, instead of a page that reloads every few seconds.
+- **Chat channels.** Slack or email as ways in, though approvals would still need the signed, request-bound decision described below.
+- **Memory and MCP.** Context that carries across cases, and MCP tools such as the [Cloudflare API MCP server](https://developers.cloudflare.com/agents/model-context-protocol/cloudflare/servers-for-cloudflare/).
+
+**Where it could fit.** As a separate, optional, read-only investigator: one agent per case, with tools that read the case's evidence and the broker's fixed reads, and none that dry-run or apply. Its answers are notes, never findings or proposals. More evidence it asks for goes through the Workflow as a new package version, validated like the rest. Its conversations must be deleted with the case. See [Interactive investigation](#feeding-the-harness).
+
 ## Reference architecture
 
 Three Workers, split by privilege. Only one of them can reach the Cloudflare API, and it is not the one that calls the model.
@@ -58,16 +87,19 @@ flowchart TB
     P["Security engineer<br/>signed in with Access"]
 
     subgraph gw["secops-gateway · public behind Access · no API token"]
-        I["intake<br/>verifies source<br/>opens case"]
-        U["UI<br/>evidence, exact request, diff<br/>signs each decision"]
+        I["1 intake<br/>verifies source<br/>opens case"]
+        U["UI<br/>evidence, exact request, diff<br/>signs each decision<br/>admins delete closed cases"]
+        UK["9 daily upkeep<br/>expiry cases, stale cases,<br/>retention purge"]
+        NC["notification consumer"]
     end
 
     subgraph orch["secops-orchestrator · private · no secrets"]
-        W["SecOpsCase Workflow<br/>1 collect<br/>2 analyze<br/>3 validate<br/>4 propose + dry run<br/>5 signed approval<br/>6 apply in Log<br/>7 promote or roll back"]
+        R["Cases RPC<br/>open · read · decide<br/>delete · upkeep"]
+        W["SecOpsCase Workflow<br/>2 collect<br/>3 analyze<br/>4 validate<br/>5 propose + dry run<br/>6 wait for signed approval<br/>7 apply in Log<br/>8 observe, then promote<br/>or roll back<br/>9 expiry cases: roll back"]
     end
     AI["Workers AI<br/>via AI Gateway<br/>evidence in, claims out<br/>no tools, no network"]
     D1[("D1<br/>cases · evidence index<br/>proposals · approvals<br/>audit")]
-    R2[("R2<br/>evidence,<br/>never overwritten")]
+    R2[("R2<br/>evidence,<br/>written once")]
     Q[["Queue<br/>secops-notifications"]]
     WH["Approvers' chat<br/>NOTIFY_WEBHOOK_URL"]
 
@@ -75,26 +107,33 @@ flowchart TB
         RD["fixed reads<br/>read token"]
         DR["dryRun()<br/>?dry_run=true"]
         AP["apply()<br/>verifies the<br/>signed approval"]
-        LK[("ZoneChangeLock<br/>Durable Object<br/>per zone")]
+        LK[("ZoneChangeLock<br/>Durable Object per zone<br/>dry-run hashes · lock<br/>applied writes")]
     end
     API["Cloudflare API<br/>Rulesets · GraphQL<br/>Intel · Cloudforce One"]
     ZW["Radar Zero Wire<br/>JSON Feed"]
 
     N --> I
     Z --> I
-    C --> I
+    C -- "weekly" --> I
+    C -- "daily" --> UK
     P --> U
-    I -- "openCase() RPC" --> W
-    U -- "decide() RPC" --> W
-    W <-- "2 analyze" --> AI
+    I -- "openCase()" --> R
+    U -- "getCase() · listCases()<br/>getEvidence() · decide()<br/>previewDeletion() · deleteCase()" --> R
+    UK -- "openExpiryCases()<br/>reconcileOpenCases()<br/>purgeOldCases()" --> R
+    R -- "starts a case,<br/>passes decisions" --> W
+    R --- D1
+    R --- R2
+    W <-- "3 analyze" --> AI
     W --- D1
     W --- R2
-    W -- "decision needed,<br/>case failed" --> Q
-    Q --> gw
-    gw --> WH
-    W -- "1 collect" --> RD
-    W -- "4 dry run" --> DR
-    W -- "6 apply · 7 promote<br/>or roll back" --> AP
+    W -- "decision needed,<br/>case failed, rehearsed" --> Q
+    Q --> NC
+    NC --> WH
+    UK -- "upkeep failed" --> WH
+    W -- "2 collect · 5 zone plan<br/>8 impact" --> RD
+    W -- "5 dry run · 8 dry run<br/>next stages" --> DR
+    W -- "7 apply · 8 promote<br/>or roll back · 9 roll back" --> AP
+    DR --- LK
     AP --- LK
     RD --> API
     RD --> ZW
@@ -102,10 +141,12 @@ flowchart TB
     AP --> API
 ```
 
+The numbers are the stages in [A case, stage by stage](#a-case-stage-by-stage).
+
 | Component | Role | Secrets |
 |---|---|---|
-| `secops-gateway` ([Worker](https://developers.cloudflare.com/workers/), public) | Receives alerts by webhook, Zero Wire submissions and Cron Triggers. Serves the UI behind [Access](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/), verifies the Access token itself and takes the approver from it, never from a form field. Signs each decision. Binds only to the orchestrator. Consumes the notification queue and posts each message to the approvers' webhook | `WEBHOOK_SECRET`, `APPROVAL_KEY`, `ADMINS`, `NOTIFY_WEBHOOK_URL` |
-| `secops-orchestrator` (Worker, private) | Runs each case as a [Workflow](https://developers.cloudflare.com/workflows/) instance and waits for decisions with [`step.waitForEvent`](https://developers.cloudflare.com/workflows/build/events-and-parameters/). Stores evidence, calls the model, calls the broker. Has no `fetch` to the Internet. Produces notifications onto a [Queue](https://developers.cloudflare.com/queues/) it cannot read, so the webhook URL stays with the gateway | None |
+| `secops-gateway` ([Worker](https://developers.cloudflare.com/workers/), public) | Receives alerts by webhook, Zero Wire submissions and Cron Triggers. Serves the UI behind [Access](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/), verifies the Access token itself and takes the approver from it, never from a form field. Signs each decision. Lets admins delete closed cases. Runs the daily upkeep. Binds only to the orchestrator. Consumes the notification queue and posts each message to the approvers' webhook | `WEBHOOK_SECRET`, `APPROVAL_KEY`, `ADMINS`, `NOTIFY_WEBHOOK_URL` |
+| `secops-orchestrator` (Worker, private) | Answers the gateway's Cases RPC: open, read, decide, delete and upkeep. Runs each case as a [Workflow](https://developers.cloudflare.com/workflows/) instance and waits for decisions with [`step.waitForEvent`](https://developers.cloudflare.com/workflows/build/events-and-parameters/). Stores evidence, calls the model, calls the broker. Has no `fetch` to the Internet. Produces notifications onto a [Queue](https://developers.cloudflare.com/queues/) it cannot read, so the webhook URL stays with the gateway | None |
 | `secops-cf-api` (Worker, private) | The only path to the Cloudflare API. Fixed read methods, a dry run and `apply()` over [RPC](https://developers.cloudflare.com/workers/runtime-apis/rpc/). Checks policy and approvals, and keeps one [Durable Object](https://developers.cloudflare.com/durable-objects/) per zone | `CF_READ_TOKEN`, `CF_WRITE_TOKEN`, `APPROVAL_KEY` |
 | [R2](https://developers.cloudflare.com/r2/) | Redacted raw responses, model outputs and package manifests, written once | – |
 | [D1](https://developers.cloudflare.com/d1/) | Cases, the evidence index, analyses, proposals, approvals and the audit trail | – |
@@ -149,6 +190,7 @@ One step per collector ([`collect/`](workers/orchestrator/src/collect/)). Each c
 | Evidence ID | Source | What | Triggers |
 |---|---|---|---|
 | `ev-security-events` | GraphQL `firewallEventsAdaptiveGroups` | The window's true total, and the top values per dimension (action, source, rule, IP, ASN, country, host, path, JA4), in one aliased query | All |
+| `ev-security-events-joint` | The same query | The top combinations seen together: host, path and JA4; host, path, rule and action. Template parameters must come from one row | All |
 | `ev-traffic-baseline` | GraphQL `httpRequestsAdaptiveGroups` | Normal traffic to compare against: seven days of eyeball requests, the true total from an ungrouped aggregate, and the top 100 path-and-status groups (status classes, top paths), in one aliased query | All but expiry |
 | `ev-rules-custom`, `ev-rules-ratelimit`, `ev-rules-managed` | Rulesets API | Each phase's entry point ruleset, its version and which rules the harness owns | All |
 | `ev-intel-ip-N`, `ev-intel-asn-N` | Intel API | Context for the top three IPs and ASNs in the security events, looked up in parallel | All but expiry |
@@ -174,7 +216,7 @@ A specialist whose evidence is all `not_checked` skips the model call. The brief
 
 ### 4. Validate
 
-[`validate.ts`](workers/orchestrator/src/validate.ts) drops every claim that cites nothing, cites an unknown item, relies on `not_checked` evidence, or claims absence without `absence_supported` evidence. Each template parameter must appear verbatim in a cited item. Synthesis ([`synthesis.ts`](workers/orchestrator/src/analyze/synthesis.ts)) is deterministic. A case with no surviving claim closes as `insufficient_evidence`.
+[`validate.ts`](workers/orchestrator/src/validate.ts) drops every claim that cites nothing, cites an unknown item, relies on `not_checked` evidence, or claims absence without `absence_supported` evidence. Each template parameter must appear verbatim in a cited item, and the parameters that belong together (T1's host, path and JA4; T2's host and path; T4's host, path and rule ID) must appear in **one row** of one cited item, which `ev-security-events-joint` provides. Separate top lists show that a JA4 and a path were each common, not that the JA4 was seen on that path. Synthesis ([`synthesis.ts`](workers/orchestrator/src/analyze/synthesis.ts)) is deterministic. A case with no surviving claim closes as `insufficient_evidence`.
 
 ### 5. Propose and dry run
 
@@ -200,7 +242,8 @@ The orchestrator checks the decision against the pending proposal (case, proposa
 
 - **Rehearsal.** In `dry_run` mode every check up to the dry run runs, then ownership, PATCH shape and drift against the live rule, and the broker returns `rehearsal` without taking the lock or writing. The case closes as `no_action`. This proves the signing key and the request binding work end to end before `apply` is turned on.
 - **Lock.** `ZoneChangeLock` is one SQLite-backed Durable Object per zone. Each attempt takes it with its own token (the case ID and a random nonce) and releases only that token, so a timed-out step and its retry cannot both hold it. It lasts at most five minutes; another attempt gets `E_BUSY` and its step retries with backoff.
-- **PATCH shape.** A PATCH may change only what its stage needs. Promotion: the action from Log to Block (or a T3 override's action), with the expression, rate limit, logging, description and other action parameters unchanged. Rollback: `enabled: false`, the same action, and the case noted at the end of the description. A PATCH identical to the live rule passes, so a retried write can be recorded.
+- **Rule cap.** A new rule is refused once the phase already holds `MAX_ACTIVE_RULES_PER_PHASE` enabled harness rules (10 by default, 50 at most), checked on dry run, rehearsal and apply. Plans cap rules per phase, and the team's own rules need the room. Promotion and rollback change an existing rule and are never refused by it.
+- **PATCH shape.** A PATCH may change only what its stage needs. Promotion: the action from Log to Block or Managed Challenge (or a T3 override's action from Log to Block), with the expression, rate limit, logging, description and other action parameters unchanged. Rollback: `enabled: false`, the same action, and the case noted at the end of the description. A PATCH identical to the live rule passes, so a retried write can be recorded.
 - **Retry.** A retried step with the same approval gets the recorded result, never a second write. If an earlier attempt wrote but failed before recording, the broker finds the rule it wrote (by `ref`, or by matching fields for a PATCH) and records that instead of failing on drift.
 - **Drift.** If the ruleset version moved since the proposal, the write is refused. A rollback is checked against its own rule only: an unrelated change elsewhere in the ruleset must never stop a rule from being disabled.
 - **After the write.** A 2xx answer the broker cannot read (empty, oversized, or without the rule) is treated as retryable, so the retry finds the rule it wrote instead of leaving it unrecorded.
@@ -208,7 +251,7 @@ The orchestrator checks the decision against the pending proposal (case, proposa
 
 ### 8. Observe, then promote or roll back
 
-The rule runs in Log for the observation window (`step.sleep`, one hour by default). The harness then collects what it matched (`ev-impact`), renders both next stages (Block, by PATCHing the same rule; rollback, by disabling it) and dry-runs each. A second signed decision picks one (`next stage`, 72 hours by default). A timeout leaves the rule as deployed until it expires. A rollback stores the rule as it was in `previous_json`, so the rollback itself can be undone by hand.
+The rule runs in Log for the observation window (`step.sleep`, one hour by default). The harness then collects what it matched (`ev-impact`), renders both next stages (promotion, by PATCHing the same rule to Block, or to Managed Challenge for T2's bot score signal; rollback, by disabling it) and dry-runs each. A second signed decision picks one (`next stage`, 72 hours by default). A timeout leaves the rule as deployed until it expires. A rollback stores the rule as it was in `previous_json`, so the rollback itself can be undone by hand.
 
 ### 9. Expire and upkeep
 
@@ -220,12 +263,20 @@ The same daily run closes open cases whose Workflow instance ended without closi
 
 | Template | Phase | First stage | Second stage | Needs |
 |---|---|---|---|---|
-| `T1_ratelimit_fingerprint_path` | `http_ratelimit` | Rate limit one JA4 on one path in Log (30 requests per minute per data center) | PATCH to Block (10 minutes) | Enterprise (Log), Bot Management (JA4) |
-| `T2_custom_rule_path_signal` | `http_request_firewall_custom` | Custom rule for one path and one fixed signal (WAF attack score class, or bot score below 30) in Log | PATCH to Block | Enterprise (Log); the signal's product |
-| `T3_managed_rule_override` | `http_request_firewall_managed` | Run one managed rule through a harness-owned execute rule, in Log | PATCH the override to Block | Enterprise (Log), a deployed managed ruleset |
-| `T4_false_positive_exception` | `http_request_firewall_managed` | Skip one managed rule on one path, with logging on. **Takes effect at once:** it loosens protection, so there is no Log stage | None; it can only be rolled back | A deployed managed ruleset |
+| `T1_ratelimit_fingerprint_path` | `http_ratelimit` | Rate limit one JA4 on one host and path in Log, counting only likely automated requests (bot score below 30, not a verified bot); 30 requests per minute per data center by default | PATCH to Block (10 minutes by default) | Enterprise (Log), Bot Management (JA4, bot score) |
+| `T2_custom_rule_path_signal` | `http_request_firewall_custom` | Custom rule for one host and path and one fixed signal (`waf_attack`: attack score class `attack`; `bot_score_low`: bot score below 30, not a verified bot, not a static resource) in Log | PATCH to Block (`waf_attack`) or Managed Challenge (`bot_score_low`) | Enterprise (Log); the signal's product |
+| `T3_managed_rule_override` | `http_request_firewall_managed` | Run one Cloudflare Managed Ruleset rule through a harness-owned execute rule, in Log, with the expression of the team's own deployment | PATCH the override to Block | Enterprise (Log), the Cloudflare Managed Ruleset deployed |
+| `T4_false_positive_exception` | `http_request_firewall_managed` | Skip one managed rule on one host and exact path, with logging on, and (Business and Enterprise) never for requests scored as attacks. **Takes effect at once:** it loosens protection, so there is no Log stage | None; it is observed, then can be rolled back | A deployed managed ruleset |
 
-Thresholds and durations are template constants, never model output. The Log action is [only available on Enterprise plans](https://developers.cloudflare.com/ruleset-engine/rules-language/actions/) for custom, rate limiting and managed rules. Before it picks a template, the harness reads the zone's plan through the broker (`GET /zones/{zone_id}`). On other plans it skips T1 to T3 and closes the case as `no_action`, with the reason, so you act on the findings by hand. If the plan cannot be read, nothing is skipped, and the dry run still refuses what the zone cannot run.
+Thresholds and durations are template constants or build variables (`SECOPS_T1_REQUESTS`, `SECOPS_T1_PERIOD`, `SECOPS_T1_TIMEOUT`), never model output. The Log action is [only available on Enterprise plans](https://developers.cloudflare.com/ruleset-engine/rules-language/actions/) for custom, rate limiting and managed rules. Before it picks a template, the harness reads the zone's plan through the broker (`GET /zones/{zone_id}`). On other plans it skips T1 to T3 and closes the case as `no_action`, with the reason, so you act on the findings by hand. If the plan cannot be read, nothing is skipped, and the dry run still refuses what the zone cannot run.
+
+How each template guards against a realistic failure:
+
+- **Paths.** Rules that tighten protection (T1, T2) match the path in any case, and an exact path with or without a trailing slash (`lower(http.request.uri.path) in {"/login" "/login/"}`), so trivial variants cannot slip past. The rule that loosens protection (T4) matches one exact, case-sensitive path and refuses a prefix. Keep [URL normalization](https://developers.cloudflare.com/rules/normalization/) on, so encoded variants reach rules in one form.
+- **Hosts.** T1, T2 and T4 name one hostname (`http.host eq`), so a rule for `/login` on `shop.example.com` does not touch `/login` on another hostname of the zone.
+- **Shared fingerprints.** A JA4 names a TLS client stack that every user of the same browser build shares. T1 counts only likely automated requests, so people who share the attacker's fingerprint are never counted or limited, while counting per fingerprint still catches an attack spread across many IP addresses.
+- **Score guidance.** T2 blocks only the attack score class `attack` (scores 1–20): Cloudflare does not recommend blocking `likely_attack` (21–50) on the score alone. A low bot score is challenged, not blocked.
+- **The team's own decisions.** T3 runs a rule only where the team's own execute rules run the Cloudflare Managed Ruleset (their expressions, joined with `or`), and refuses a rule their deployment overrides, a scope it cannot see, and other managed rulesets (OWASP Core rules only add to a score). Its impact evidence counts every match of the managed rule on the zone, the team's own deployment included.
 
 ## Where the data lives
 

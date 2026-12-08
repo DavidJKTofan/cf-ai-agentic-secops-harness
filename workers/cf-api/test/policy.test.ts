@@ -1,6 +1,6 @@
 // Pure policy checks: what a harness rule may look like before it gets near the API.
 import { describe, expect, it } from "vite-plus/test";
-import { assertAllowed, assertOwnership, isBlocking, parseBody } from "../src/policy.ts";
+import { assertAllowed, assertOwnership, assertRuleCap, isEnforcing, parseBody } from "../src/policy.ts";
 import type { LiveRuleset } from "../src/read.ts";
 import { readSettings } from "../src/settings.ts";
 import { TEST_BINDINGS, ZONES } from "./bindings.ts";
@@ -88,8 +88,8 @@ describe("T3 managed rule override", () => {
 
 	it("knows when the override blocks", () => {
 		const body = parseBody(managedChange(override("block")).body);
-		expect(isBlocking("http_request_firewall_managed", body)).toBe(true);
-		expect(isBlocking("http_request_firewall_managed", { ...body, enabled: false })).toBe(false);
+		expect(isEnforcing("http_request_firewall_managed", body)).toBe(true);
+		expect(isEnforcing("http_request_firewall_managed", { ...body, enabled: false })).toBe(false);
 	});
 });
 
@@ -144,5 +144,30 @@ describe("ownership against the live ruleset", () => {
 		const body = parseBody(change.body);
 		const rule = { id: "a".repeat(32), ref: `secops-${uuid()}`, description: "[secops-harness] case x", action: "log" };
 		expect(() => assertOwnership(change, body, live([rule]), settings)).toThrow(/keep the rule's ref/);
+	});
+});
+
+describe("active rule cap", () => {
+	const harnessRule = (i: number, enabled = true) => ({ id: i.toString(16).padStart(32, "f"), ref: `secops-${i}`, description: "[secops-harness] case x", action: "log", enabled });
+	const live = (n: number, extra: LiveRuleset["rules"] = []): LiveRuleset => ({
+		id: "1".repeat(32),
+		version: "7",
+		phase: "http_ratelimit",
+		rules: [...Array.from({ length: n }, (_, i) => harnessRule(i)), ...extra],
+	});
+	const capped = { ...settings, maxActiveRulesPerPhase: 2 };
+
+	it("counts only enabled harness rules, and never refuses a change to an existing rule", () => {
+		const create = createChange(zone);
+		expect(() => assertRuleCap(create, live(1, [harnessRule(9, false), { id: "e".repeat(32), ref: "team", description: "Team", action: "block" }]), capped)).not.toThrow();
+		expect(() => assertRuleCap(create, live(2), capped)).toThrow(/already holds 2 enabled harness rules/);
+		expect(() => assertRuleCap({ ...create, stage: "rollback", ruleId: "f".repeat(32) }, live(5), capped)).not.toThrow();
+	});
+
+	it("reads the cap from MAX_ACTIVE_RULES_PER_PHASE, fails closed and stays under its ceiling", () => {
+		expect(readSettings({ ...TEST_BINDINGS, MAX_ACTIVE_RULES_PER_PHASE: "4" }).maxActiveRulesPerPhase).toBe(4);
+		expect(readSettings({ ...TEST_BINDINGS, MAX_ACTIVE_RULES_PER_PHASE: "500" }).maxActiveRulesPerPhase).toBe(50);
+		expect(readSettings({ ...TEST_BINDINGS, MAX_ACTIVE_RULES_PER_PHASE: "lots" }).maxActiveRulesPerPhase).toBe(0);
+		expect(readSettings({ ...TEST_BINDINGS, MAX_ACTIVE_RULES_PER_PHASE: undefined }).maxActiveRulesPerPhase).toBe(0);
 	});
 });

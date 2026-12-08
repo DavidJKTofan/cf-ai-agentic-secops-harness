@@ -10,6 +10,7 @@ import { isTrustedUrl, linkContext, linkify, workflowInstanceUrl } from "../src/
 import { caseView, fake, form, newZone, openCalls, request, seeded } from "./helpers.ts";
 import { outcomeSummary } from "../src/ui/next-steps.ts";
 import { caseDetail, caseRefreshSeconds } from "../src/ui/case-detail.ts";
+import { promotionTarget } from "../src/ui/labels.ts";
 
 /** The policy for the test team domain (TEAM_DOMAIN in test/bindings.ts). */
 const CSP = contentSecurityPolicy(TEAM);
@@ -398,5 +399,13 @@ describe("building blocks", () => {
 	it("talks to an orchestrator that implements the whole CasesRpc contract", () => {
 		const stub = fake() as unknown as Record<string, unknown>;
 		for (const method of CASES_METHODS) expect(typeof stub[method], method).toBe("function");
+	});
+});
+
+describe("promotion labels", () => {
+	it("names what the signed request switches the rule to", () => {
+		expect(promotionTarget({ body: JSON.stringify({ action: "block" }) })).toBe("Block");
+		expect(promotionTarget({ body: JSON.stringify({ action: "managed_challenge" }) })).toBe("Managed Challenge");
+		expect(promotionTarget({ body: "not json" })).toBe("Block");
 	});
 });

@@ -6,10 +6,32 @@ import { traffic } from "../src/analyze/specialists/traffic.ts";
 import { configuration } from "../src/analyze/specialists/configuration.ts";
 import { exposure } from "../src/analyze/specialists/exposure.ts";
 import { validateOutput, type ManifestEntry } from "../src/validate.ts";
-import { CLOUDFLARE_MANAGED_RULESET, JA4, MANAGED_RULE, PATH, output } from "./helpers.ts";
+import { CLOUDFLARE_MANAGED_RULESET, HOST, JA4, MANAGED_RULE, PATH, output } from "./helpers.ts";
 
+const OTHER_JA4 = "t13d1517h2_8daaf6152771_b0da82dd1658";
 const ITEMS: ManifestEntry[] = [
-	{ id: "ev-security-events", status: "match", summary: { topPaths: [{ value: PATH, count: 900 }], topJa4: [{ value: JA4, count: 1150 }] } },
+	{
+		id: "ev-security-events",
+		status: "match",
+		summary: { topPaths: [{ value: PATH, count: 900 }], topJa4: [{ value: JA4, count: 1150 }], topHosts: [{ value: HOST, count: 1200 }] },
+	},
+	{
+		id: "ev-security-events-joint",
+		status: "match",
+		summary: {
+			hostPathJa4: [
+				{ host: HOST, path: PATH, ja4: JA4, count: 880, share: 0.73 },
+				{ host: HOST, path: "/search", ja4: OTHER_JA4, count: 40, share: 0.03 },
+			],
+			hostPathRule: [{ host: HOST, path: "/upload", ruleId: MANAGED_RULE, action: "block", count: 12, share: 0.01 }],
+		},
+	},
+	{
+		id: "ev-split",
+		status: "match",
+		// PATH and JA4 both appear, but never in the same row.
+		summary: { hostPathJa4: [{ host: HOST, path: PATH, ja4: OTHER_JA4, count: 5 }, { host: HOST, path: "/search", ja4: JA4, count: 5 }] },
+	},
 	{ id: "ev-traffic-baseline", status: "no_match", summary: { totalRequests: 0 } },
 	{ id: "ev-impact", status: "absence_supported", summary: { totalMatches: 0 } },
 	{ id: "ev-threat-events", status: "not_checked", summary: { status: "not_checked", reason: "not entitled" } },
@@ -30,16 +52,16 @@ describe("validateOutput", () => {
 	it("keeps a claim that cites a match item and accepts parameters found in it", () => {
 		const result = run(
 			output({
-				claims: [claim(["ev-security-events"])],
+				claims: [claim(["ev-security-events", "ev-security-events-joint"])],
 				classification: "credential_attack",
 				recommended_template: "T1_ratelimit_fingerprint_path",
-				parameters: { path: PATH, fingerprint: JA4 },
+				parameters: { host: HOST, path: PATH, fingerprint: JA4 },
 			}),
 		);
 		expect(result.rejected).toBeUndefined();
 		expect(result.claims).toHaveLength(1);
 		expect(result.recommendedTemplate).toBe("T1_ratelimit_fingerprint_path");
-		expect(result.parameters).toEqual({ path: PATH, fingerprint: JA4 });
+		expect(result.parameters).toEqual({ host: HOST, path: PATH, fingerprint: JA4 });
 	});
 
 	it.each([
@@ -106,7 +128,7 @@ describe("validateOutput", () => {
 				claims: [claim(["ev-security-events"])],
 				classification: "credential_attack",
 				recommended_template: "T1_ratelimit_fingerprint_path",
-				parameters: { path: '/x" or true or "', fingerprint: JA4 },
+				parameters: { host: HOST, path: '/x" or true or "', fingerprint: JA4 },
 			}),
 		);
 		expect(injected.recommendedTemplate).toBeNull();
@@ -116,10 +138,10 @@ describe("validateOutput", () => {
 				claims: [claim(["ev-security-events"])],
 				classification: "credential_attack",
 				recommended_template: "T1_ratelimit_fingerprint_path",
-				parameters: { path: PATH, fingerprint: JA4, requests_per_period: "1" },
+				parameters: { host: HOST, path: PATH, fingerprint: JA4, requests_per_period: "1" },
 			}),
 		);
-		expect(extra.dropped.at(-1)?.reason).toContain("expects parameters fingerprint, path");
+		expect(extra.dropped.at(-1)?.reason).toContain("expects parameters fingerprint, host, path");
 	});
 
 	it("refuses a parameter value that is not in the evidence the claims cite", () => {
@@ -129,11 +151,47 @@ describe("validateOutput", () => {
 				claims: [claim(["ev-security-events"])],
 				classification: "credential_attack",
 				recommended_template: "T1_ratelimit_fingerprint_path",
-				parameters: { path: "/admin", fingerprint: JA4 },
+				parameters: { host: HOST, path: "/admin", fingerprint: JA4 },
 			}),
 		);
 		expect(result.recommendedTemplate).toBeNull();
 		expect(result.dropped.at(-1)?.reason).toBe("parameter path does not appear in the cited evidence");
+	});
+
+	it.each([
+		[["ev-security-events"], "separate top lists"],
+		[["ev-split"], "different rows of the joint item"],
+	])("refuses parameters that only appear in %j (%s), never together", (ids) => {
+		const result = run(
+			output({
+				claims: [claim(ids)],
+				classification: "credential_attack",
+				recommended_template: "T1_ratelimit_fingerprint_path",
+				parameters: { host: HOST, path: PATH, fingerprint: JA4 },
+			}),
+		);
+		expect(result.recommendedTemplate).toBeNull();
+		expect(result.dropped.at(-1)?.reason).toBe("parameters host, path, fingerprint do not occur together in one row of the cited evidence");
+	});
+
+	it("takes a T4 exception's host, exact path and rule from one row", () => {
+		const t4 = (path: string) =>
+			validateOutput({
+				raw: output({
+					claims: [claim(["ev-security-events-joint", "ev-rules-managed"])],
+					classification: "false_positive",
+					recommended_template: "T4_false_positive_exception",
+					parameters: { host: HOST, path, managedRulesetId: CLOUDFLARE_MANAGED_RULESET, ruleId: MANAGED_RULE },
+				}),
+				items: [...ITEMS, { id: "ev-rules-managed", status: "match", summary: { rules: [{ executes: CLOUDFLARE_MANAGED_RULESET }] } }],
+				specialist: configuration,
+				meta: META,
+			});
+		expect(t4("/upload").recommendedTemplate).toBe("T4_false_positive_exception");
+		expect(t4(PATH).dropped.at(-1)?.reason).toBe("parameters host, path, ruleId do not occur together in one row of the cited evidence");
+		expect(t4("/upload/").dropped.at(-1)?.reason).toBe(
+			"T4_false_positive_exception parameter path has an invalid format (expected one exact path, without a trailing slash)",
+		);
 	});
 
 	it("takes a Zero Wire T3 rule ID only from the matched-rules item, never from the rule's name in the briefing", () => {
@@ -169,10 +227,10 @@ describe("validateOutput", () => {
 	it("accepts choice parameters from the catalog without evidence", () => {
 		const result = run(
 			output({
-				claims: [claim(["ev-security-events"])],
+				claims: [claim(["ev-security-events-joint"])],
 				classification: "automated_scanning",
 				recommended_template: "T2_custom_rule_path_signal",
-				parameters: { path: PATH, signal: "bot_score_low" },
+				parameters: { host: HOST, path: PATH, signal: "bot_score_low" },
 			}),
 		);
 		expect(result.recommendedTemplate).toBe("T2_custom_rule_path_signal");
