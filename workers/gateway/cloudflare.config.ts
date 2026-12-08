@@ -33,7 +33,13 @@ export default defineConfig({
 		// Weekly: a review of every zone in SCHEDULED_ZONES. Daily: rollback cases for
 		// expired harness rules, and stale cases closed. Must match the *_CRON constants in
 		// src/intake/schedule.ts.
-		triggers: [triggers.scheduled({ schedule: "0 6 * * MON" }), triggers.scheduled({ schedule: "0 5 * * *" })],
+		triggers: [
+			triggers.scheduled({ schedule: "0 6 * * MON" }),
+			triggers.scheduled({ schedule: "0 5 * * *" }),
+			// Notifications the orchestrator queues (NOTIFY_QUEUE in @secops/shared). A message
+			// that still fails after its retries goes to the dead letter queue, kept for review.
+			triggers.queue({ name: "secops-notifications", deadLetterQueue: "secops-notifications-dlq", maxRetries: 5, maxBatchSize: 10 }),
+		],
 		...(devEmail ? { access: { dev: { aud: DEV_AUD, identity: { email: devEmail, name: "Local developer" } } } } : {}),
 		observability: {
 			enabled: true,
@@ -50,14 +56,23 @@ export default defineConfig({
 			SCHEDULED_ZONES: bindings.text(setting("SECOPS_SCHEDULED_ZONES", "")),
 			// Comma-separated emails allowed to approve or reject. Empty: anyone Access lets in.
 			APPROVERS: bindings.text(setting("SECOPS_APPROVERS", "")),
+			// Display only: the orchestrator enforces four-eyes. Same setting, same default.
+			FOUR_EYES: bindings.text(setting("SECOPS_FOUR_EYES", "true")),
 			// Display only: the account ID, so dashboard links open the right account directly.
 			// Empty: links use the dashboard's account picker. The broker reads the same variable.
 			ACCOUNT_ID: bindings.text(setting("SECOPS_ACCOUNT_ID", "")),
+			// The gateway's hostname, for links in notifications. Empty: notifications carry no link.
+			PUBLIC_HOSTNAME: bindings.text(hostname),
+			// "text" (default): {"text": …} for Slack, Google Chat or Mattermost. "json": the structured message too.
+			NOTIFY_FORMAT: bindings.text(setting("SECOPS_NOTIFY_FORMAT", "text")),
 			WEBHOOK_SECRET: bindings.secret(),
 			APPROVAL_KEY: bindings.secret(),
 			// Comma-separated emails allowed to delete cases and their evidence. A secret, so the
 			// list is not shown in plain text in the dashboard. Missing or empty: nobody.
 			ADMINS: bindings.secret(),
+			// Incoming webhook (https) for approver notifications: a decision is needed, a case
+			// failed, a scheduled run failed. Empty: nothing is sent.
+			NOTIFY_WEBHOOK_URL: bindings.secret(),
 		},
 	},
 });

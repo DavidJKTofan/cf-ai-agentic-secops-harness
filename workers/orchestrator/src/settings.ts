@@ -42,10 +42,19 @@ export function readCaseSettings(env: CaseEnvVars): CaseSettings {
 	if (observation.ms > 7 * DAY_MS) throw new Error("OBSERVATION_WINDOW must be at most 7 days");
 	const ttl = Number.parseInt(env.RULE_TTL_DAYS ?? "14", 10);
 	if (!Number.isInteger(ttl) || ttl < 1 || ttl > 90) throw new Error("RULE_TTL_DAYS must be between 1 and 90");
-	const allowed = (env.ALLOWED_TEMPLATES ?? "")
+	const listed = (env.ALLOWED_TEMPLATES ?? "")
 		.split(",")
 		.map((t) => t.trim())
-		.filter((t): t is TemplateId => (TEMPLATE_IDS as readonly string[]).includes(t));
+		.filter(Boolean);
+	// A misspelled ID must fail loudly, not quietly turn every case into no_action.
+	const unknown = listed.filter((t) => !(TEMPLATE_IDS as readonly string[]).includes(t));
+	if (unknown.length > 0) throw new Error(`ALLOWED_TEMPLATES has unknown template IDs: ${unknown.join(", ")} (known: ${TEMPLATE_IDS.join(", ")})`);
+	const allowed = listed as TemplateId[];
+	const approvalTimeout = parseDuration(env.APPROVAL_TIMEOUT ?? "24 hours");
+	const promotionTimeout = parseDuration(env.PROMOTION_TIMEOUT ?? "72 hours");
+	// The broker keeps a dry run for 7 days; an approval after that could never be applied.
+	if (approvalTimeout.ms > 7 * DAY_MS) throw new Error("APPROVAL_TIMEOUT must be at most 7 days");
+	if (promotionTimeout.ms > 7 * DAY_MS) throw new Error("PROMOTION_TIMEOUT must be at most 7 days");
 	const reasoningEffort = env.AI_REASONING_EFFORT?.trim() ?? "";
 	if (reasoningEffort && !REASONING_EFFORTS.includes(reasoningEffort)) {
 		throw new Error(`AI_REASONING_EFFORT must be empty or one of: ${REASONING_EFFORTS.join(", ")}`);
@@ -55,8 +64,8 @@ export function readCaseSettings(env: CaseEnvVars): CaseSettings {
 		allowedTemplates: [...new Set(allowed)],
 		observationWindow: observation.text,
 		observationWindowMs: observation.ms,
-		approvalTimeout: parseDuration(env.APPROVAL_TIMEOUT ?? "24 hours").text,
-		promotionTimeout: parseDuration(env.PROMOTION_TIMEOUT ?? "72 hours").text,
+		approvalTimeout: approvalTimeout.text,
+		promotionTimeout: promotionTimeout.text,
 		ruleTtlDays: ttl,
 		// Fails closed: only an explicit "false" turns four-eyes off.
 		fourEyes: env.FOUR_EYES !== "false",

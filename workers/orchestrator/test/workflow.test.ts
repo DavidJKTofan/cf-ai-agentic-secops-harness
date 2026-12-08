@@ -142,6 +142,33 @@ describe("SecOpsCase Workflow", () => {
 		expect(live?.rules[0]).toMatchObject({ action: "block", ref: `secops-${log.id}` });
 	});
 
+	it("rehearses an approval while the broker is in dry_run mode: closes as no_action, writes nothing", async () => {
+		const zoneId = newZone();
+		await fakeBroker().__configure(zoneId, { events: attackEvents(), rehearse: true });
+		await using wf = await investigate(async (m) => {
+			await m.mockStepResult({ name: "settings" }, PROPOSALS_ON());
+			await m.mockStepResult({ name: "model traffic" }, modelResult(t1Output()));
+			await m.mockStepResult({ name: "model configuration" }, modelResult(output()));
+			await m.mockStepResult({ name: "model intelligence" }, modelResult(output()));
+		});
+		const { caseId } = await cases().openCase(openInput(zoneId));
+		const awaiting = await waitForStatus(caseId, "awaiting_approval");
+		expect(await cases().decide(caseId, await sign(awaiting, "log"))).toEqual({ accepted: true });
+
+		const result = await finish(wf);
+		expect(result.outcome).toBe("no_action");
+		expect(result.reason).toMatch(/^Approved by bob@example\.com\. The broker is in dry_run mode/);
+		const view = (await cases().getCase(caseId))!;
+		expect(view.proposals[0]!.appliedRuleId).toBeNull();
+		expect(view.audit.map((a) => a.action)).toContain("rehearsed log");
+		expect((await writes(zoneId)).map((c) => `${c.method} ${c.stage}`)).toEqual(["dryRun log", "apply log"]);
+		expect((await fakeBroker().__ruleset(zoneId, "http_ratelimit"))?.rules).toEqual([]);
+		// Approvers were told a decision was needed, and that it was rehearsed.
+		const [instance] = await wf.get();
+		await expect(instance!.waitForStepResult({ name: "notify approve_log" })).resolves.toBeUndefined();
+		await expect(instance!.waitForStepResult({ name: "notify close case" })).resolves.toBeUndefined();
+	});
+
 	it("treats an approval timeout as no: nothing is applied", async () => {
 		const zoneId = newZone();
 		await fakeBroker().__configure(zoneId, { events: attackEvents() });

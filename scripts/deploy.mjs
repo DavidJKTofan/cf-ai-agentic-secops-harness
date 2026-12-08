@@ -27,6 +27,23 @@ if (process.env.SECOPS_DEV_ACCESS_EMAIL) {
 	process.exit(1);
 }
 
+// Fail closed on settings the Workers would otherwise read as "anyone" or "nothing".
+// Kept in step with TEMPLATE_IDS in packages/shared/src/types.ts (the architecture test checks).
+const TEMPLATE_IDS = ["T1_ratelimit_fingerprint_path", "T2_custom_rule_path_signal", "T3_managed_rule_override", "T4_false_positive_exception"];
+const env = (name) => process.env[name]?.trim() ?? "";
+const problems = [];
+const templates = env("SECOPS_ALLOWED_TEMPLATES").split(",").map((t) => t.trim()).filter(Boolean);
+const unknown = templates.filter((t) => !TEMPLATE_IDS.includes(t));
+if (unknown.length > 0) problems.push(`SECOPS_ALLOWED_TEMPLATES has unknown template IDs: ${unknown.join(", ")} (known: ${TEMPLATE_IDS.join(", ")}).`);
+if (env("SECOPS_PROPOSALS_ENABLED") === "true") {
+	if (!env("SECOPS_APPROVERS")) problems.push("SECOPS_PROPOSALS_ENABLED is true but SECOPS_APPROVERS is empty: every Access user could approve WAF changes. List the approvers' emails.");
+	if (templates.length === 0) problems.push("SECOPS_PROPOSALS_ENABLED is true but SECOPS_ALLOWED_TEMPLATES is empty: no case could ever propose a rule.");
+}
+if (problems.length > 0) {
+	for (const p of problems) console.error(p);
+	process.exit(1);
+}
+
 function run(command, args, dir) {
 	const cwd = join(root, dir);
 	console.log(`\n▸ ${relative(root, cwd) || "."}: ${[command, ...args].join(" ")}`);
@@ -47,6 +64,32 @@ function deployArgs(variable) {
 	return [...deploy, "--secrets-file", path];
 }
 
+/**
+ * The notification queue and its dead-letter queue. `cf deploy` provisions D1 and R2 but
+ * not queues, and refuses a binding to a queue that does not exist. Kept in step with
+ * NOTIFY_QUEUE and NOTIFY_DEAD_LETTER_QUEUE in packages/shared/src/notify.ts.
+ */
+const QUEUES = ["secops-notifications", "secops-notifications-dlq"];
+function ensureQueues() {
+	for (const name of QUEUES) {
+		if (dryRun) {
+			console.log(`\n▸ would create queue ${name} if it does not exist`);
+			continue;
+		}
+		try {
+			execFileSync("npx", ["cf", "queues", "create", "--queue-name", name], { cwd: root, stdio: "pipe" });
+			console.log(`\n▸ created queue ${name}`);
+		} catch (err) {
+			const output = `${err.stdout ?? ""}${err.stderr ?? ""}`;
+			if (!/already (exists|taken)|11009/i.test(output)) {
+				console.error(output);
+				throw err;
+			}
+		}
+	}
+}
+
+ensureQueues();
 run("npx", deployArgs("SECOPS_SECRETS_FILE_CF_API"), "workers/cf-api");
 if (!dryRun) run("node", ["scripts/d1-migrate.mjs", "--if-exists"], "workers/orchestrator"); // schema before code
 run("npx", deploy, "workers/orchestrator");
@@ -64,5 +107,6 @@ To change a secret (you are prompted for the value):
   npx cf workers secrets update APPROVAL_KEY   --worker secops-cf-api   (and secops-gateway: same value)
   npx cf workers secrets update WEBHOOK_SECRET --worker secops-gateway
   npx cf workers secrets update ADMINS         --worker secops-gateway   (emails allowed to delete cases)
+  npx cf workers secrets update NOTIFY_WEBHOOK_URL --worker secops-gateway (approver notifications; empty sends none)
 CF_WRITE_TOKEN may stay empty until BROKER_MODE moves beyond read_only.`);
 }

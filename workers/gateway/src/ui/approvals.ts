@@ -22,6 +22,7 @@ import { caseDetail } from "./case-detail.ts";
 import { html, path, type SafeHtml } from "./html.ts";
 import { errorPage, page } from "./layout.ts";
 import { linkContext } from "./links.ts";
+import type { Viewer } from "./next-steps.ts";
 
 const MAX_FORM_BYTES = 8 * 1024;
 const MAX_NOTE = 500;
@@ -32,8 +33,8 @@ function approveLabel(view: CaseView, stage: Stage): string {
 	return view.trigger === "expiry" ? "Approve: disable the expired rule" : "Approve: roll back";
 }
 
-export function decisionForm(view: CaseView, p: Proposal, email: string): SafeHtml {
-	const own = view.openedBy.toLowerCase() === email.toLowerCase();
+export function decisionForm(view: CaseView, p: Proposal, viewer: Viewer): SafeHtml {
+	const own = viewer.fourEyes && view.openedBy.toLowerCase() === viewer.email.toLowerCase();
 	return html`<form class="decide" method="post" action="${path("cases", view.id, "decide")}">
 <input type="hidden" name="proposalId" value="${p.id}">
 <input type="hidden" name="stage" value="${p.stage}">
@@ -42,7 +43,18 @@ export function decisionForm(view: CaseView, p: Proposal, email: string): SafeHt
 <button type="submit" name="decision" value="approve"${p.dryRunOk ? html`` : html` disabled`}>${approveLabel(view, p.stage)}</button>
 <button type="submit" name="decision" value="reject">${p.stage === "log" || view.trigger === "expiry" ? "Reject" : "Reject (keep in Log)"}</button>
 </form>
-${own ? html`<p class="muted">You opened this case. With four-eyes on (the default), you can reject but not approve.</p>` : ""}`;
+${own ? html`<p class="muted">You opened this case. With four-eyes on, you can reject but not approve.</p>` : ""}`;
+}
+
+/** Whether this person may decide: anyone Access lets in when APPROVERS is empty. */
+export function isApprover(env: Pick<Env, "APPROVERS">, email: string): boolean {
+	const approvers = approverList(env.APPROVERS);
+	return approvers.length === 0 || approvers.includes(email.toLowerCase());
+}
+
+/** What the case page shows this person: decision forms, and the four-eyes note. */
+export function viewerOf(env: Pick<Env, "APPROVERS" | "FOUR_EYES">, email: string): { canDecide: boolean; fourEyes: boolean } {
+	return { canDecide: isApprover(env, email), fourEyes: env.FOUR_EYES?.trim() !== "false" };
 }
 
 /** Comma-separated emails; empty means anyone Access lets in may decide. */
@@ -75,8 +87,7 @@ function parseDecision(form: URLSearchParams): DecisionForm | null {
 export async function handleDecide(request: Request, env: Env, caseId: string, identity: Identity): Promise<Response> {
 	const email = identity.email;
 	if (!isSameOrigin(request)) return errorPage(403, "Forbidden", "Decisions must be submitted from this site.", email);
-	const approvers = approverList(env.APPROVERS);
-	if (approvers.length > 0 && !approvers.includes(email)) {
+	if (!isApprover(env, email)) {
 		log.warn("decision refused: not an approver", { worker: "gateway", caseId, approver: email });
 		return errorPage(403, "Forbidden", "You are not on the approver list.", email);
 	}
@@ -88,7 +99,7 @@ export async function handleDecide(request: Request, env: Env, caseId: string, i
 	const view = await rpc.getCase(caseId);
 	if (!view) return errorPage(404, "Not found", "No such case.", email);
 	const again = (status: number, message: string) =>
-		page("Case", caseDetail(view, { email, notice: { kind: "bad", message }, links: linkContext(env) }), { status, email, nav: "cases" });
+		page("Case", caseDetail(view, { email, notice: { kind: "bad", message }, links: linkContext(env), ...viewerOf(env, email) }), { status, email, nav: "cases" });
 
 	const proposal = view.proposals.find((p) => p.id === input.proposalId);
 	if (!proposal || proposal.stage !== input.stage || !view.pending.some((q) => q.proposalId === proposal.id)) {

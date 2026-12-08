@@ -154,9 +154,17 @@ function toSummary(row: SummaryRow): CaseSummary {
 }
 
 /** Open cases not updated since `updatedBefore`, oldest first. */
+/**
+ * Open cases not updated recently. Cases in a running stage come first: cases waiting for
+ * a decision or observing a rule legitimately stay open for days, and must not fill the
+ * batch while an ended instance still holds its zone's open-case slot.
+ */
 export async function staleOpenCases(db: D1Database, updatedBefore: number, limit: number): Promise<Array<{ id: string; workflow_instance_id: string | null; status: CaseStatus }>> {
 	const { results } = await db
-		.prepare(`SELECT id, workflow_instance_id, status FROM cases WHERE status != 'closed' AND updated_at < ? ORDER BY updated_at LIMIT ?`)
+		.prepare(
+			`SELECT id, workflow_instance_id, status FROM cases WHERE status != 'closed' AND updated_at < ?
+			 ORDER BY CASE WHEN status IN ('awaiting_approval', 'awaiting_next_stage', 'logging') THEN 1 ELSE 0 END, updated_at LIMIT ?`,
+		)
 		.bind(iso(updatedBefore), limit)
 		.all<{ id: string; workflow_instance_id: string | null; status: CaseStatus }>();
 	return results;
@@ -379,6 +387,11 @@ export async function setApplied(db: D1Database, id: string, version: string | n
 	await db.prepare(`UPDATE proposals SET applied_version = ?, applied_rule_id = ? WHERE id = ?`).bind(version, ruleId, id).run();
 }
 
+/** Marks a Log proposal's rule as needing no rollback (it is gone or already disabled). */
+export async function setResolved(db: D1Database, proposalId: string, now: number): Promise<void> {
+	await db.prepare(`UPDATE proposals SET resolved_at = ? WHERE id = ? AND resolved_at IS NULL`).bind(iso(now), proposalId).run();
+}
+
 /** The latest applied body of a harness rule, across the case that created it and its promotion. */
 export async function latestAppliedBody(db: D1Database, zoneId: string, ruleId: string): Promise<string | null> {
 	const row = await db
@@ -393,17 +406,23 @@ export async function latestAppliedBody(db: D1Database, zoneId: string, ruleId: 
 }
 
 /**
- * Applied Log rules past their expiry that were never rolled back. An open expiry case
- * is deduplicated by openCase; a closed, unapproved one is opened again next time.
+ * Applied Log rules past their expiry that were never rolled back, still need one, and
+ * have no expiry case open yet. A closed, unapproved expiry case is opened again next
+ * time; a rule an expiry case found already gone or disabled is resolved and skipped.
  */
 export async function expiredRules(db: D1Database, now: number, limit = 20): Promise<Proposal[]> {
 	const { results } = await db
 		.prepare(
 			`SELECT p.* FROM proposals p
 			 WHERE p.stage = 'log' AND p.applied_rule_id IS NOT NULL AND p.expires_at IS NOT NULL AND p.expires_at <= ?
+			   AND p.resolved_at IS NULL
 			   AND NOT EXISTS (
 			     SELECT 1 FROM proposals r
 			     WHERE r.stage = 'rollback' AND r.applied_version IS NOT NULL AND r.zone_id = p.zone_id AND r.rule_id = p.applied_rule_id
+			   )
+			   AND NOT EXISTS (
+			     SELECT 1 FROM cases c
+			     WHERE c.zone_id = p.zone_id AND c.trigger = 'expiry' AND c.ref = 'expire:' || p.id AND c.status != 'closed'
 			   )
 			 ORDER BY p.expires_at LIMIT ?`,
 		)

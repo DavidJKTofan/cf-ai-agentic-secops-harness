@@ -10,7 +10,7 @@ import { html, path, shortHash, when, type SafeHtml } from "./html.ts";
 import { ago, CLASSIFICATION_LABELS, classificationBadge, duration, evidenceBadge, isAwaitingDecision, isWorking, OUTCOME_LABELS, outcomeBadge, statusBadge, TRIGGER_LABELS } from "./labels.ts";
 import { listHref } from "./cases.ts";
 import { briefingLink, dashZone, ext, itemLinks, linkify, sourceLinkList, sourceLinks, workflowInstanceUrl, workflowUrl, type LinkContext } from "./links.ts";
-import { outcomeSummary, TEMPLATE_LABELS } from "./next-steps.ts";
+import { isApplyingDecision, outcomeSummary, TEMPLATE_LABELS, type Viewer } from "./next-steps.ts";
 
 export interface DetailOptions {
 	email: string;
@@ -19,11 +19,18 @@ export interface DetailOptions {
 	now?: number;
 	/** The viewer is an admin (the ADMINS secret): closed cases offer a Delete link. */
 	canDelete?: boolean;
+	/** The viewer may decide (APPROVERS is empty or lists them). Default true. */
+	canDecide?: boolean;
+	/** FOUR_EYES as deployed: the case opener cannot approve. Default true. */
+	fourEyes?: boolean;
 }
 
-/** How often a case page reloads: quickly while the Workflow works, slowly while a rule is observed in Log. */
-export function caseRefreshSeconds(view: Pick<CaseView, "status">): number | undefined {
-	if (isWorking(view.status)) return 4;
+/**
+ * How often a case page reloads: quickly while the Workflow works or applies a recorded
+ * decision, slowly while a rule is observed in Log.
+ */
+export function caseRefreshSeconds(view: Pick<CaseView, "status" | "pending">): number | undefined {
+	if (isWorking(view.status) || isApplyingDecision(view)) return 4;
 	if (view.status === "logging") return 60;
 	return undefined;
 }
@@ -36,6 +43,7 @@ export function caseDetail(view: CaseView, opts: DetailOptions): SafeHtml {
 	const ctx = opts.links ?? NO_LINKS;
 	const now = opts.now ?? Date.now();
 	const pending = new Set(view.pending.map((p) => p.proposalId));
+	const viewer: Viewer = { email: opts.email, canDecide: opts.canDecide ?? true, fourEyes: opts.fourEyes ?? true };
 	return html`<p class="crumbs"><a href="/cases">← Cases</a></p>
 <div class="page-head">
 <h1>Case <code>${view.id.slice(0, 8)}</code> ${statusBadge(view.status)}</h1>
@@ -46,12 +54,12 @@ ${opts.canDelete && view.status === "closed" ? html`<a class="btn danger" href="
 </div>
 </div>
 ${opts.notice ? html`<div class="banner ${opts.notice.kind}">${opts.notice.message}</div>` : ""}
-${outcome(view, ctx, opts.email)}
+${outcome(view, ctx, viewer)}
 ${progress(view, now)}
 ${summary(view, ctx, now)}
 ${alertCard(view, now)}
 ${finding(view)}
-${proposals(view, pending, opts.email)}
+${proposals(view, pending, viewer)}
 ${evidence(view, ctx)}
 ${analyses(view)}
 ${decisions(view)}
@@ -60,7 +68,7 @@ ${auditTrail(view)}`;
 
 // ── Outcome and next steps ────────────────────────────────────────────────
 
-function outcome(v: CaseView, ctx: LinkContext, viewer: string): SafeHtml {
+function outcome(v: CaseView, ctx: LinkContext, viewer: Viewer): SafeHtml {
 	const s = outcomeSummary(v, ctx, viewer);
 	const f = v.finding;
 	const checked = v.evidence.filter((e) => e.status !== "not_checked").length;
@@ -262,12 +270,12 @@ ${f.claims.map(
 
 // ── Proposals ─────────────────────────────────────────────────────────────
 
-function proposals(v: CaseView, pending: Set<string>, email: string): SafeHtml {
+function proposals(v: CaseView, pending: Set<string>, viewer: Viewer): SafeHtml {
 	if (v.proposals.length === 0) return html``;
-	return html`<h2 id="proposals">Proposed changes</h2>${v.proposals.map((p) => proposal(v, p, pending.has(p.id), email))}`;
+	return html`<h2 id="proposals">Proposed changes</h2>${v.proposals.map((p) => proposal(v, p, pending.has(p.id), viewer))}`;
 }
 
-function proposal(v: CaseView, p: Proposal, isPending: boolean, email: string): SafeHtml {
+function proposal(v: CaseView, p: Proposal, isPending: boolean, viewer: Viewer): SafeHtml {
 	const dryRun = p.dryRunOk
 		? html`<span class="badge good">passed</span>`
 		: p.dryRunError
@@ -291,7 +299,7 @@ ${p.ruleId ? html`<dt>Rule</dt><dd><code>${p.ruleId}</code></dd>` : ""}
 <details class="fold"${p.previousJson ? html` open` : html``}><summary>Change against the current rule</summary>${
 		p.previousJson ? renderDiff(p.previousJson, p.body) : html`<p class="muted">New rule; nothing exists yet.</p>${renderDiff(null, p.body)}`
 	}</details>
-${isPending ? decisionForm(v, p, email) : ""}
+${isPending ? (viewer.canDecide ? decisionForm(v, p, viewer) : html`<p class="muted">Waiting for a decision. Only the approvers this deployment lists can decide.</p>`) : ""}
 </section>`;
 }
 

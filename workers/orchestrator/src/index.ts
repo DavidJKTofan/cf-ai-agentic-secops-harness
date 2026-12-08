@@ -59,7 +59,7 @@ const MAX_RAW_BYTES = 64 * 1024;
 const EXPIRY_LOOKBACK_MS = 60 * 60 * 1000;
 /** A case is checked against its Workflow once it has not changed for this long. */
 const RECONCILE_AFTER_MS = 60 * 60 * 1000;
-const RECONCILE_BATCH = 50;
+const RECONCILE_BATCH = 200;
 /** Workflow statuses that mean the instance will never close its case. */
 const ENDED = new Set<string>(["errored", "terminated", "complete"]);
 
@@ -216,6 +216,7 @@ export default class Cases extends WorkerEntrypoint<Env> implements CasesRpc {
 	async openExpiryCases(): Promise<{ opened: string[] }> {
 		const now = Date.now();
 		const opened: string[] = [];
+		const failures: string[] = [];
 		for (const p of await expiredRules(this.env.DB, now)) {
 			try {
 				const result = await this.openCase({
@@ -229,8 +230,11 @@ export default class Cases extends WorkerEntrypoint<Env> implements CasesRpc {
 				if (result.created) opened.push(result.caseId);
 			} catch (err) {
 				log.error("expiry case not opened", { proposalId: p.id, error: errorMessage(err) });
+				failures.push(`${p.id}: ${errorMessage(err)}`);
 			}
 		}
+		// Fail the daily run visibly (Cron events, notifications) instead of reporting success.
+		if (failures.length > 0) throw new Error(`${failures.length} expiry case(s) not opened (${opened.length} opened): ${failures.join("; ").slice(0, 500)}`);
 		return { opened };
 	}
 

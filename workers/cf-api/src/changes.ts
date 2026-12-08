@@ -3,6 +3,8 @@
 import {
 	BROKER_ERROR_CODES,
 	BrokerError,
+	errorMessage,
+	log,
 	requestDigest,
 	type Approval,
 	type RuleChange,
@@ -15,6 +17,7 @@ import {
 	assertNoDrift,
 	assertNotExpired,
 	assertOwnership,
+	covers,
 	findRule,
 	type RuleBody,
 } from "./policy.ts";
@@ -37,16 +40,6 @@ export interface ChangeDeps {
 
 export function zoneLock(namespace: DurableObjectNamespace<ZoneChangeLock>, zoneId: string): DurableObjectStub<ZoneChangeLock> {
 	return namespace.getByName(`zone:${zoneId}`);
-}
-
-/** True when every value the request sets is already set the same way on the live rule. */
-function covers(requested: unknown, live: unknown): boolean {
-	if (Array.isArray(requested)) return Array.isArray(live) && requested.length === live.length && requested.every((v, i) => covers(v, live[i]));
-	if (typeof requested === "object" && requested !== null) {
-		if (typeof live !== "object" || live === null || Array.isArray(live)) return false;
-		return Object.entries(requested).every(([key, value]) => covers(value, (live as Record<string, unknown>)[key]));
-	}
-	return requested === live;
 }
 
 /** The live rule already matches the PATCH body. `position` places a rule; it is not one of its fields. */
@@ -87,8 +80,13 @@ export async function dryRunChange(deps: ChangeDeps, change: RuleChange): Promis
 
 /**
  * Applies an approved change:
- * policy → mode → approval binding → retry check → expiry → dry-run record →
- * lock → budget → drift → write → record → release.
+ * policy → approval binding → retry check → mode → expiry → dry-run record →
+ * lock → retry check again → budget → ownership → drift → write → record → release.
+ *
+ * In dry_run mode it stops before the lock and returns `rehearsal: true`: the signed
+ * approval, its binding to this exact request, its expiry, the dry-run record and the
+ * live ruleset checks all passed, and nothing was written. That proves the gateway and
+ * the broker share APPROVAL_KEY before the first real write.
  */
 export async function applyChange(deps: ChangeDeps, change: RuleChange, approval: Approval): Promise<WriteResult> {
 	assertMode(deps.settings.mode, "apply");
@@ -96,7 +94,8 @@ export async function applyChange(deps: ChangeDeps, change: RuleChange, approval
 	await assertApprovalBinding(deps.approvalKey, change, approval);
 
 	const lock = deps.lock(change.zoneId);
-	// A retried Workflow step with the same approval gets the recorded result, never a second write.
+	// A retried Workflow step with the same approval gets the recorded result, never a second
+	// write. Checked before the mode, so lowering BROKER_MODE cannot orphan a recorded write.
 	const previous = await lock.applied(approval.sig);
 	if (previous) return previous;
 
@@ -104,10 +103,23 @@ export async function applyChange(deps: ChangeDeps, change: RuleChange, approval
 	if (!(await lock.hasDryRun(approval.requestSha256))) {
 		throw new BrokerError(BROKER_ERROR_CODES.policy, "this exact request has not passed a dry run");
 	}
-	if (!(await lock.acquire(change.caseId, LOCK_TTL_MS))) {
-		throw new BrokerError(BROKER_ERROR_CODES.busy, `zone ${change.zoneId} is busy with another case`);
+	if (deps.settings.mode === "dry_run") {
+		const live = await liveRuleset(deps, change);
+		assertOwnership(change, body, live, deps.settings);
+		assertNoDrift(change, live);
+		return { dryRun: true, rehearsal: true };
 	}
+
+	// One token per call: a timed-out attempt and its retry never hold the lock together,
+	// and one call's release never frees the lock under another.
+	const token = `${change.caseId}:${crypto.randomUUID()}`;
+	if (!(await lock.acquire(token, LOCK_TTL_MS))) {
+		throw new BrokerError(BROKER_ERROR_CODES.busy, `zone ${change.zoneId} is busy with another change`);
+	}
+	let outcome: WriteResult;
 	try {
+		const recorded = await lock.applied(approval.sig);
+		if (recorded) return recorded;
 		if (change.stage !== "rollback" && (await lock.changesInLastHour()) >= deps.settings.maxChangesPerHour) {
 			throw new BrokerError(BROKER_ERROR_CODES.policy, "change budget for this zone is exhausted for the hour");
 		}
@@ -129,8 +141,12 @@ export async function applyChange(deps: ChangeDeps, change: RuleChange, approval
 		}
 		assertNoDrift(change, live);
 		const written = await rulesetsRequest(deps.writeToken, change, { dryRun: false });
-		return await record({ dryRun: false, ...written });
+		outcome = await record({ dryRun: false, ...written });
 	} finally {
-		await lock.release(change.caseId);
+		// A failed release must not hide the result: the lock expires on its own.
+		await lock.release(token).catch((err: unknown) => {
+			log.warn("zone lock not released; it expires on its own", { worker: "cf-api", zoneId: change.zoneId, error: errorMessage(err) });
+		});
 	}
+	return outcome;
 }

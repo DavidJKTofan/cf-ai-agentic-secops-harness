@@ -12,6 +12,7 @@ const KEY = "k".repeat(48);
 const change = {
 	zoneId: "0123456789abcdef0123456789abcdef",
 	rulesetId: "fedcba9876543210fedcba9876543210",
+	baseVersion: "7",
 	body: JSON.stringify({ description: "[secops-harness] case 1", action: "log" }),
 };
 
@@ -81,7 +82,7 @@ describe("requestDigest", () => {
 		expect(create).not.toBe(patch);
 	});
 
-	it.each(["zoneId", "rulesetId", "body"] as const)("changes when %s changes", async (field) => {
+	it.each(["zoneId", "rulesetId", "baseVersion", "body"] as const)("changes when %s changes", async (field) => {
 		const before = await requestDigest(change);
 		const after = await requestDigest({ ...change, [field]: `${change[field]} ` });
 		expect(after).not.toBe(before);

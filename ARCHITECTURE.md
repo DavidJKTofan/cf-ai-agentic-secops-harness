@@ -68,6 +68,8 @@ flowchart TB
     AI["Workers AI<br/>via AI Gateway<br/>evidence in, claims out<br/>no tools, no network"]
     D1[("D1<br/>cases · evidence index<br/>proposals · approvals<br/>audit")]
     R2[("R2<br/>evidence,<br/>never overwritten")]
+    Q[["Queue<br/>secops-notifications"]]
+    WH["Approvers' chat<br/>NOTIFY_WEBHOOK_URL"]
 
     subgraph br["secops-cf-api · private · holds the tokens"]
         RD["fixed reads<br/>read token"]
@@ -87,6 +89,9 @@ flowchart TB
     W <-- "2 analyze" --> AI
     W --- D1
     W --- R2
+    W -- "decision needed,<br/>case failed" --> Q
+    Q --> gw
+    gw --> WH
     W -- "1 collect" --> RD
     W -- "4 dry run" --> DR
     W -- "6 apply · 7 promote<br/>or roll back" --> AP
@@ -99,11 +104,12 @@ flowchart TB
 
 | Component | Role | Secrets |
 |---|---|---|
-| `secops-gateway` ([Worker](https://developers.cloudflare.com/workers/), public) | Receives alerts by webhook, Zero Wire submissions and Cron Triggers. Serves the UI behind [Access](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/), verifies the Access token itself and takes the approver from it, never from a form field. Signs each decision. Binds only to the orchestrator | `WEBHOOK_SECRET`, `APPROVAL_KEY` |
-| `secops-orchestrator` (Worker, private) | Runs each case as a [Workflow](https://developers.cloudflare.com/workflows/) instance and waits for decisions with [`step.waitForEvent`](https://developers.cloudflare.com/workflows/build/events-and-parameters/). Stores evidence, calls the model, calls the broker. Has no `fetch` to the Internet | None |
+| `secops-gateway` ([Worker](https://developers.cloudflare.com/workers/), public) | Receives alerts by webhook, Zero Wire submissions and Cron Triggers. Serves the UI behind [Access](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/), verifies the Access token itself and takes the approver from it, never from a form field. Signs each decision. Binds only to the orchestrator. Consumes the notification queue and posts each message to the approvers' webhook | `WEBHOOK_SECRET`, `APPROVAL_KEY`, `ADMINS`, `NOTIFY_WEBHOOK_URL` |
+| `secops-orchestrator` (Worker, private) | Runs each case as a [Workflow](https://developers.cloudflare.com/workflows/) instance and waits for decisions with [`step.waitForEvent`](https://developers.cloudflare.com/workflows/build/events-and-parameters/). Stores evidence, calls the model, calls the broker. Has no `fetch` to the Internet. Produces notifications onto a [Queue](https://developers.cloudflare.com/queues/) it cannot read, so the webhook URL stays with the gateway | None |
 | `secops-cf-api` (Worker, private) | The only path to the Cloudflare API. Fixed read methods, a dry run and `apply()` over [RPC](https://developers.cloudflare.com/workers/runtime-apis/rpc/). Checks policy and approvals, and keeps one [Durable Object](https://developers.cloudflare.com/durable-objects/) per zone | `CF_READ_TOKEN`, `CF_WRITE_TOKEN`, `APPROVAL_KEY` |
 | [R2](https://developers.cloudflare.com/r2/) | Redacted raw responses, model outputs and package manifests, written once | – |
 | [D1](https://developers.cloudflare.com/d1/) | Cases, the evidence index, analyses, proposals, approvals and the audit trail | – |
+| [Queues](https://developers.cloudflare.com/queues/) | `secops-notifications` (orchestrator → gateway), retried and then moved to `secops-notifications-dlq`. Messages hold IDs, the decision asked for and its deadline: never evidence, model output or emails | – |
 | [AI Gateway](https://developers.cloudflare.com/ai-gateway/) and [Workers AI](https://developers.cloudflare.com/workers-ai/) | Every model call, with logging, rate limiting and caching | – |
 
 The orchestrator and the broker have no routes or custom domains, and both set `workersDev` and `previewUrls` to `false`. Only the [service bindings](https://developers.cloudflare.com/workers/runtime-apis/bindings/service-bindings/) of the other Workers reach them. [`test/architecture`](test/architecture/architecture.test.ts) checks this against the configuration `cf build` produces, so a change that crosses a boundary fails CI.
@@ -174,25 +180,30 @@ A specialist whose evidence is all `not_checked` skips the model call. The brief
 
 With proposals off (the default), the case closes as `report_only`. Otherwise code picks the narrowest recommended template that `ALLOWED_TEMPLATES` allows and that the zone's plan can run (see [Rule templates](#rule-templates)), and renders the exact Rulesets API body ([`propose/`](workers/orchestrator/src/propose/)). The model never writes an expression. Every rule carries the description prefix `[secops-harness]` and a `ref` of `secops-<proposalId>`, which the broker requires. The proposal stores the rationale, the cited evidence, the expected impact, the baseline ruleset version and an expiry (`RULE_TTL_DAYS`, 14 by default).
 
-The broker then sends that exact body with [`?dry_run=true`](https://developers.cloudflare.com/ruleset-engine/rulesets-api/dry-run/), and remembers the request hash. A dry run that fails closes the case without asking anyone.
+The broker then sends that exact body with [`?dry_run=true`](https://developers.cloudflare.com/ruleset-engine/rulesets-api/dry-run/), and remembers the request hash only if the API answered `success` with a `null` result, as a dry run does: any other answer may mean a write happened, so it is refused and logged as an error. A dry run that fails closes the case without asking anyone.
+
+The proposal is refused, before anything is dry-run, when an enabled harness rule with the same expression is already live (another case covered it: `no_action`), or when the phase's rules were too many to keep in the evidence summary. The summary keeps every enabled harness rule and drops other rules first, so that takes far more rules than a zone usually has.
 
 ### 6. Signed approval
 
 The Workflow waits (`approve log`, 24 hours by default). The engineer sees the evidence, the exact request and a diff in the gateway UI. The gateway signs the decision ([`approval.ts`](packages/shared/src/approval.ts)):
 
-- **Request hash:** SHA-256 over the JSON array `[zoneId, rulesetId, ruleId or "new", body]`.
+- **Request hash:** SHA-256 over the JSON array `[zoneId, rulesetId, ruleId or "new", baseVersion, body]`. Signing `baseVersion` means nothing between the gateway and the broker can move the version the drift check compares against.
 - **Signature:** HMAC-SHA256 with `APPROVAL_KEY` over a JSON array of `caseId`, `proposalId`, `stage`, `decision`, `requestSha256`, `approver` and `expiresAt`, in that order. A JSON array is unambiguous, so no field can smuggle a separator into the next one.
 - **Expiry:** one hour.
 
-The orchestrator checks the decision against the pending proposal (case, proposal, stage, request hash, four-eyes) and passes it to the waiting instance. It cannot verify the signature; the broker does. A timeout counts as "no".
+The orchestrator checks the decision against the pending proposal (case, proposal, stage, request hash, four-eyes) and passes it to the waiting instance. It cannot verify the signature; the broker does. A timeout counts as "no". A unique index lets a case record only one Block-or-rollback decision, so two approvers deciding at once cannot both be recorded. When the case starts waiting, a `decision_needed` notification goes to the approvers.
 
 ### 7. Apply in Log
 
-[`applyChange`](workers/cf-api/src/changes.ts) runs in this order: mode → policy (managed zone, phase, allowed keys, prefix, `ref`) → approval signature and binding to this exact request → retry check → approval expiry → this request passed a dry run → per-zone lock → hourly change budget (rollbacks are exempt) → ownership → drift → write → record → release.
+[`applyChange`](workers/cf-api/src/changes.ts) runs in this order: policy (managed zone, phase, allowed keys, canonical JSON, prefix, `ref`) → approval signature and binding to this exact request → retry check → approval expiry → this request passed a dry run → mode → per-zone lock → retry check again → hourly change budget (rollbacks are exempt) → ownership and PATCH shape → drift → write → record → release.
 
-- **Lock.** `ZoneChangeLock` is one SQLite-backed Durable Object per zone. A case holds the lock for at most five minutes; another case gets `E_BUSY` and its step retries with backoff.
+- **Rehearsal.** In `dry_run` mode every check up to the dry run runs, then ownership, PATCH shape and drift against the live rule, and the broker returns `rehearsal` without taking the lock or writing. The case closes as `no_action`. This proves the signing key and the request binding work end to end before `apply` is turned on.
+- **Lock.** `ZoneChangeLock` is one SQLite-backed Durable Object per zone. Each attempt takes it with its own token (the case ID and a random nonce) and releases only that token, so a timed-out step and its retry cannot both hold it. It lasts at most five minutes; another attempt gets `E_BUSY` and its step retries with backoff.
+- **PATCH shape.** A PATCH may change only what its stage needs. Promotion: the action from Log to Block (or a T3 override's action), with the expression, rate limit, logging, description and other action parameters unchanged. Rollback: `enabled: false`, the same action, and the case noted at the end of the description. A PATCH identical to the live rule passes, so a retried write can be recorded.
 - **Retry.** A retried step with the same approval gets the recorded result, never a second write. If an earlier attempt wrote but failed before recording, the broker finds the rule it wrote (by `ref`, or by matching fields for a PATCH) and records that instead of failing on drift.
-- **Drift.** If the ruleset version moved since the proposal, the write is refused.
+- **Drift.** If the ruleset version moved since the proposal, the write is refused. A rollback is checked against its own rule only: an unrelated change elsewhere in the ruleset must never stop a rule from being disabled.
+- **After the write.** A 2xx answer the broker cannot read (empty, oversized, or without the rule) is treated as retryable, so the retry finds the rule it wrote instead of leaving it unrecorded.
 - **Writes.** [`write.ts`](workers/cf-api/src/write.ts) is the one function that sends writes: `POST` to create a rule or `PATCH` to change one, never `PUT` or `DELETE`, and only rules the harness owns.
 
 ### 8. Observe, then promote or roll back
@@ -201,7 +212,7 @@ The rule runs in Log for the observation window (`step.sleep`, one hour by defau
 
 ### 9. Expire and upkeep
 
-The daily Cron Trigger opens an `expiry` case for every applied harness rule past its expiry. That case reads the rules, renders a rollback, dry-runs it and waits for a signed approval like any other change.
+The daily Cron Trigger opens an `expiry` case for every applied harness rule past its expiry, skipping rules that already have an open expiry case or that an earlier one found gone or already disabled (`resolved_at`), so stuck rules cannot crowd out the rest. That case reads the rules, renders a rollback, dry-runs it and waits for a signed approval like any other change.
 
 The same daily run closes open cases whose Workflow instance ended without closing them (errored, terminated or complete) or no longer exists. A Workflow closes its own case even on error, but an instance terminated by hand cannot, and its open case would otherwise block the one-open-case index.
 
@@ -239,12 +250,14 @@ packages/shared/src/
   approval.ts           the request hash and the signed approval (Web Crypto HMAC)
   formats.ts            input formats: zone IDs, JA4, paths, Zero Wire URLs
   body.ts               byte-capped streaming reads
+  notify.ts             notification events, the queue name, the one-line message text
 workers/gateway/src/
   index.ts              router
   access.ts             verifies the Access token (RS256) and reads the identity
   intake/webhook.ts     the Notifications webhook, alert-payload.ts parses it
   intake/zero-wire.ts   the analyst form
   intake/schedule.ts    the weekly and daily Cron Triggers
+  notify.ts             the notification queue consumer: posts to NOTIFY_WEBHOOK_URL
   ui/                   server-rendered HTML, no JavaScript; approvals.ts signs decisions, delete.ts deletes cases,
                         cases.ts (search, filters, paging), case-detail.ts (outcome, next steps, live
                         progress), links.ts (dashboard and docs links), glossary.ts

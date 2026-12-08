@@ -39,8 +39,12 @@ export function describeErrors(envelope: ApiEnvelope | null, status: number): st
 	return (errors || `HTTP ${status}`).slice(0, 500);
 }
 
-/** Reads the body while counting bytes, and stops as soon as it passes the limit. */
-async function readCapped(response: Response, what: string): Promise<string> {
+/**
+ * Reads the body while counting bytes, and stops as soon as it passes the limit. After a
+ * successful write the change has persisted, so an unreadable body is retryable: the
+ * retry finds the rule it wrote instead of the case failing with a live, untracked rule.
+ */
+async function readCapped(response: Response, what: string, writeSucceeded: boolean): Promise<string> {
 	let body;
 	try {
 		body = await readTextCapped(response, MAX_RESPONSE_BYTES);
@@ -48,7 +52,9 @@ async function readCapped(response: Response, what: string): Promise<string> {
 		// The connection dropped or the timeout fired while the body was streaming in.
 		throw new BrokerError(BROKER_ERROR_CODES.retryable, `${what}: reading the response failed (${fetchFailure(err)})`);
 	}
-	if (!body.ok) throw new BrokerError(BROKER_ERROR_CODES.upstream, `${what}: response larger than 4 MiB`);
+	if (!body.ok) {
+		throw new BrokerError(writeSucceeded ? BROKER_ERROR_CODES.retryable : BROKER_ERROR_CODES.upstream, `${what}: response larger than 4 MiB`);
+	}
 	return body.text;
 }
 
@@ -93,7 +99,7 @@ export async function cfApi<T = unknown>(
 		throw new BrokerError(BROKER_ERROR_CODES.upstream, `${method} ${path}: unexpected redirect (HTTP ${response.status})`);
 	}
 
-	const text = await readCapped(response, `${method} ${path}`);
+	const text = await readCapped(response, `${method} ${path}`, method !== "GET" && response.ok);
 	let envelope: ApiEnvelope<T> | null = null;
 	try {
 		envelope = text ? (JSON.parse(text) as ApiEnvelope<T>) : null;

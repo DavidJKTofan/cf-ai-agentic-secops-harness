@@ -247,6 +247,11 @@ export interface WriteResult {
 	dryRun: boolean;
 	version?: string;
 	ruleId?: string;
+	/**
+	 * Set by apply() when the broker is in dry_run mode: the approval and the request passed
+	 * every check a real write would, and nothing was written.
+	 */
+	rehearsal?: boolean;
 }
 
 export interface Proposal {

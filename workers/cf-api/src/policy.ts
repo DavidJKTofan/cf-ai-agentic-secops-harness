@@ -31,10 +31,13 @@ export function assertPhase(phase: string): asserts phase is RulesetPhase {
 	if (!(RULESET_PHASES as readonly string[]).includes(phase)) throw policy(`phase ${phase} is not allowed`);
 }
 
-/** read_only refuses dry runs and writes; dry_run refuses writes. */
+/**
+ * read_only refuses dry runs and writes. dry_run allows dry runs; apply() then rehearses
+ * (every check, no write) instead of writing, see applyChange.
+ */
 export function assertMode(mode: BrokerMode, needed: "dry_run" | "apply"): void {
 	if (mode === "read_only") throw policy("broker is in read_only mode");
-	if (needed === "apply" && mode !== "apply") throw policy("broker is in dry_run mode: apply is disabled");
+	if (needed === "apply" && mode !== "apply" && mode !== "dry_run") throw policy(`broker is in ${mode} mode: apply is disabled`);
 }
 
 /** The only top-level keys a harness rule body may contain. */
@@ -80,6 +83,9 @@ export function parseBody(body: string): RuleBody {
 		throw policy("body is not valid JSON");
 	}
 	if (!isObject(parsed)) throw policy("body must be a JSON object");
+	// Bodies are rendered with JSON.stringify. Requiring that exact form refuses duplicate
+	// keys (which parsers may resolve differently from JSON.parse) and any other ambiguity.
+	if (JSON.stringify(parsed) !== body) throw policy("body must be canonical JSON, without duplicate keys or extra whitespace");
 	for (const key of Object.keys(parsed)) if (!BODY_KEYS.has(key)) throw policy(`body key ${key} is not allowed`);
 	const { description, ref, expression, action } = parsed;
 	if (typeof description !== "string" || typeof ref !== "string" || typeof expression !== "string" || typeof action !== "string") {
@@ -181,6 +187,76 @@ export function assertOwnership(change: RuleChange, body: RuleBody, live: LiveRu
 		throw policy(`rule ${change.ruleId} was not created by the harness`);
 	}
 	if (rule.ref !== body.ref) throw policy("a PATCH must keep the rule's ref");
+	assertPatchShape(change, body, rule);
+}
+
+/** True when every value `requested` sets is set the same way in `live` (arrays must match exactly). */
+export function covers(requested: unknown, live: unknown): boolean {
+	if (Array.isArray(requested)) return Array.isArray(live) && requested.length === live.length && requested.every((v, i) => covers(v, live[i]));
+	if (typeof requested === "object" && requested !== null) {
+		if (typeof live !== "object" || live === null || Array.isArray(live)) return false;
+		return Object.entries(requested).every(([key, value]) => covers(value, (live as Record<string, unknown>)[key]));
+	}
+	return requested === live;
+}
+
+/** The T3 override action inside an execute rule, or null for other rules. */
+function overrideAction(rule: { action: string; action_parameters?: Record<string, unknown> }): unknown {
+	if (rule.action !== "execute") return null;
+	const rules = (rule.action_parameters?.overrides as { rules?: Array<{ action?: unknown }> } | undefined)?.rules;
+	return rules?.[0]?.action ?? null;
+}
+
+/** action_parameters with the T3 override action removed, so the rest can be compared. */
+function withoutOverrideAction(ap: Record<string, unknown> | undefined): unknown {
+	if (!ap || !isObject(ap.overrides)) return ap;
+	const ov = ap.overrides;
+	const rules = Array.isArray(ov.rules)
+		? ov.rules.map((r) => {
+				if (!isObject(r)) return r;
+				const { action: _action, ...rest } = r;
+				return rest;
+			})
+		: ov.rules;
+	return { ...ap, overrides: { ...ov, rules } };
+}
+
+/**
+ * A PATCH replaces the whole rule, so the broker pins it to the live rule: the match
+ * (expression, rate limit, what an execute or skip rule targets, logging) stays exactly
+ * as it is, and only the stage's one change is allowed. Block switches Log to Block (the
+ * rule action, or the T3 override action); a rollback disables the rule as it is now,
+ * and may only append to its description. Anything else needs a new case and a new rule.
+ */
+export function assertPatchShape(change: RuleChange, body: RuleBody, live: LiveRule): void {
+	// Already in the requested state (an earlier attempt wrote it): the PATCH changes nothing.
+	const { position: _position, ...fields } = body;
+	if (covers(fields, live)) return;
+	if (body.expression !== live.expression) throw policy("a PATCH must keep the rule's expression");
+	// Each value the PATCH sets must equal the live value; the API may add defaults the
+	// body does not repeat. A body cannot drop what an execute or skip rule targets.
+	if (body.ratelimit !== undefined && !covers(body.ratelimit, live.ratelimit)) throw policy("a PATCH must keep the rule's rate limit");
+	if (body.logging !== undefined && !covers(body.logging, live.logging)) throw policy("a PATCH must keep the rule's logging");
+	if (live.action_parameters !== undefined && body.action_parameters === undefined) throw policy("a PATCH must keep the rule's action parameters");
+	if (body.action_parameters !== undefined && !covers(withoutOverrideAction(body.action_parameters), withoutOverrideAction(live.action_parameters))) {
+		throw policy("a PATCH must keep the rule's action parameters");
+	}
+	if (change.stage === "block") {
+		if (body.enabled === false) throw policy("a promotion must keep the rule enabled");
+		if (body.description !== live.description) throw policy("a promotion must keep the rule's description");
+		if (body.action === "execute") {
+			if (live.action !== "execute" || overrideAction(live) !== "log" || overrideAction(body) !== "block") {
+				throw policy("a promotion may only change the managed rule override from log to block");
+			}
+		} else if (live.action !== "log" || body.action !== "block") {
+			throw policy("a promotion may only change the action from log to block");
+		}
+		return;
+	}
+	// rollback
+	if (body.enabled !== false) throw policy("a rollback must disable the rule");
+	if (body.action !== live.action || overrideAction(body) !== overrideAction(live)) throw policy("a rollback must keep the rule's action");
+	if (!body.description.startsWith(live.description ?? "")) throw policy("a rollback may only append to the rule's description");
 }
 
 /**
@@ -209,7 +285,13 @@ export function assertNotExpired(approval: Approval, now: number): void {
 	if (Number.isNaN(expires) || expires <= now) throw approvalError("approval has expired");
 }
 
+/**
+ * The ruleset must be at the version the proposal was built on. Rollbacks are exempt:
+ * assertPatchShape pins a rollback to the live rule as it is (it only disables it), so an
+ * unrelated change elsewhere in the ruleset must not keep a rule live.
+ */
 export function assertNoDrift(change: RuleChange, live: LiveRuleset): void {
+	if (change.stage === "rollback") return;
 	if (String(live.version) !== change.baseVersion) {
 		throw new BrokerError(
 			BROKER_ERROR_CODES.drift,

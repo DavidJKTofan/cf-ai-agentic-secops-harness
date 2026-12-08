@@ -36,6 +36,10 @@ export default defineConfig({
 			AI: bindings.ai(),
 			DB: bindings.d1({ name: "secops" }),
 			EVIDENCE: bindings.r2({ name: "secops-evidence" }),
+			// Producer only: "a decision is needed" and "a case failed" go to the gateway,
+			// which holds the webhook secret and posts them. The orchestrator stays secret-free.
+			// Same name as NOTIFY_QUEUE in @secops/shared (checked by test/architecture).
+			NOTIFY: bindings.queue({ name: "secops-notifications" }),
 			AI_GATEWAY_ID: bindings.text(setting("SECOPS_AI_GATEWAY_ID", "secops")),
 			// Must support JSON Mode: https://developers.cloudflare.com/workers-ai/features/json-mode/
 			AI_MODEL: bindings.text(setting("SECOPS_AI_MODEL", "@cf/meta/llama-3.3-70b-instruct-fp8-fast")),
