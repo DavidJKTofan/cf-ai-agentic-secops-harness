@@ -7,8 +7,9 @@ import { redirect, text } from "./http.ts";
 import { runSchedule } from "./intake/schedule.ts";
 import { handleWebhook, WEBHOOK_PATH } from "./intake/webhook.ts";
 import { handleZeroWire } from "./intake/zero-wire.ts";
+import { handleNotifications, postNotification } from "./notify.ts";
 import { withSecurityHeaders } from "./security-headers.ts";
-import { handleDecide } from "./ui/approvals.ts";
+import { handleDecide, viewerOf } from "./ui/approvals.ts";
 import { caseDetail, caseRefreshSeconds, evidenceDetail } from "./ui/case-detail.ts";
 import { handleDelete, isAdmin } from "./ui/delete.ts";
 import { casesList, DEFAULT_PAGE_SIZE, PAGE_SIZES } from "./ui/cases.ts";
@@ -68,9 +69,9 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
 			const decided = searchParams.get("decided");
 			const notice =
 				decided === "approve" || decided === "reject"
-					? { kind: "good" as const, message: `Your decision (${decided}) was recorded. The case continues in the background; reload to follow it.` }
+					? { kind: "good" as const, message: `Your decision (${decided}) was recorded. The case continues in the background; this page follows it.` }
 					: undefined;
-			return page(`Case ${caseId.slice(0, 8)}`, caseDetail(view, { email, notice, links: linkContext(env), canDelete: isAdmin(env, email) }), {
+			return page(`Case ${caseId.slice(0, 8)}`, caseDetail(view, { email, notice, links: linkContext(env), canDelete: isAdmin(env, email), ...viewerOf(env, email) }), {
 				email,
 				nav: "cases",
 				refreshSeconds: caseRefreshSeconds(view),
@@ -102,7 +103,16 @@ export default {
 
 	async scheduled(controller, env): Promise<void> {
 		const result = await runSchedule(controller, env);
+		if (result.failures.length === 0) return;
+		const summary = `schedule ${controller.cron} had ${result.failures.length} failure(s): ${result.failures.join("; ")}`;
+		await postNotification(env, { event: "upkeep_failed", reason: summary.slice(0, 300), at: new Date().toISOString() }).catch((err: unknown) => {
+			log.warn("upkeep failure not notified", { worker: "gateway", error: errorMessage(err) });
+		});
 		// Failing the invocation marks the Cron event as failed in the dashboard.
-		if (result.failures.length > 0) throw new Error(`schedule ${controller.cron} had ${result.failures.length} failure(s): ${result.failures.join("; ")}`);
+		throw new Error(summary);
+	},
+
+	async queue(batch, env): Promise<void> {
+		await handleNotifications(batch, env);
 	},
 } satisfies ExportedHandler<Env>;

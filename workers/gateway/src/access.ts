@@ -4,6 +4,8 @@
 // Never from a form field, a query parameter or any other header.
 // https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/
 
+import { errorMessage, log } from "@secops/shared";
+
 export interface Identity {
 	/** Lower-cased email from Access. */
 	email: string;
@@ -26,6 +28,8 @@ const LEEWAY_MS = 60_000;
 const KEYS_TTL_MS = 5 * 60_000;
 /** An unknown key ID refreshes the keys at most this often, so random kids cannot force a fetch per request. */
 const REFRESH_MIN_MS = 30_000;
+/** How long past KEYS_TTL_MS the cached keys stay usable while the certs endpoint fails. */
+const STALE_MS = 60 * 60_000;
 
 /** Accepts "team.cloudflareaccess.com" or "https://team.cloudflareaccess.com". */
 export function teamHost(value: string | undefined): string | null {
@@ -126,15 +130,48 @@ interface KeySet {
 }
 
 let cached: KeySet | null = null;
+let inflight: { host: string; promise: Promise<KeySet> } | null = null;
+let lastFailure = 0;
+
+/** One fetch at a time per isolate: concurrent requests wait for the same one. */
+function refresh(host: string, now: number): Promise<KeySet> {
+	if (inflight?.host === host) return inflight.promise;
+	const promise = fetchKeys(host, now)
+		.then((keys) => (cached = keys))
+		.catch((err: unknown) => {
+			lastFailure = now;
+			throw err;
+		})
+		.finally(() => {
+			if (inflight?.promise === promise) inflight = null;
+		});
+	inflight = { host, promise };
+	return promise;
+}
 
 async function signingKey(host: string, kid: string, now: number): Promise<CryptoKey | null> {
-	if (!cached || cached.host !== host || now - cached.fetchedAt > KEYS_TTL_MS) cached = await fetchKeys(host, now);
-	const key = cached.keys.get(kid);
+	const known = cached?.host === host ? cached : null;
+	let keys = known;
+	if (!keys || now - keys.fetchedAt > KEYS_TTL_MS) {
+		// While the certs endpoint is down, keep using the keys already verified for up to
+		// STALE_MS, retrying at most every REFRESH_MIN_MS: a blip must not lock everyone out.
+		const stale = known && now - known.fetchedAt <= KEYS_TTL_MS + STALE_MS ? known : null;
+		if (stale && now - lastFailure < REFRESH_MIN_MS) keys = stale;
+		else {
+			try {
+				keys = await refresh(host, now);
+			} catch (err) {
+				if (!stale) throw err;
+				log.warn("Access keys could not be refreshed; using the cached keys", { worker: "gateway", error: errorMessage(err).slice(0, 200) });
+				keys = stale;
+			}
+		}
+	}
+	const key = keys.keys.get(kid);
 	if (key) return key;
 	// Access rotates keys; an unknown kid may be a new key.
-	if (now - cached.fetchedAt < REFRESH_MIN_MS) return null;
-	cached = await fetchKeys(host, now);
-	return cached.keys.get(kid) ?? null;
+	if (now - keys.fetchedAt < REFRESH_MIN_MS || now - lastFailure < REFRESH_MIN_MS) return null;
+	return (await refresh(host, now)).keys.get(kid) ?? null;
 }
 
 interface Jwk {

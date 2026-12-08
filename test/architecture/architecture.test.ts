@@ -78,7 +78,7 @@ describe("privilege split (resolved build configuration)", () => {
 	it("puts Cloudflare API tokens in the broker only, and no secrets at all in the orchestrator", () => {
 		expect(bindingsOfType(configs.broker, "secret")).toEqual(["APPROVAL_KEY", "CF_READ_TOKEN", "CF_WRITE_TOKEN"]);
 		expect(bindingsOfType(configs.orchestrator, "secret")).toEqual([]);
-		expect(bindingsOfType(configs.gateway, "secret")).toEqual(["ADMINS", "APPROVAL_KEY", "WEBHOOK_SECRET"]);
+		expect(bindingsOfType(configs.gateway, "secret")).toEqual(["ADMINS", "APPROVAL_KEY", "NOTIFY_WEBHOOK_URL", "WEBHOOK_SECRET"]);
 	});
 
 	it("lets only the orchestrator reach the broker, and the gateway only the orchestrator, through any binding", () => {
@@ -92,7 +92,7 @@ describe("privilege split (resolved build configuration)", () => {
 	it("gives each Worker only the kinds of binding its role needs", () => {
 		const ALLOWED: Record<WorkerKey, string[]> = {
 			broker: ["durable-object", "secret", "text"],
-			orchestrator: ["ai", "d1", "r2", "text", "worker", "workflow"],
+			orchestrator: ["ai", "d1", "queue", "r2", "text", "worker", "workflow"],
 			gateway: ["secret", "text", "worker"],
 		};
 		for (const key of Object.keys(WORKERS) as WorkerKey[]) {
@@ -118,7 +118,24 @@ describe("privilege split (resolved build configuration)", () => {
 		const source = readFileSync(join(root, "workers/gateway/src/intake/schedule.ts"), "utf8");
 		const handled = [...source.matchAll(/export const [A-Z_]+_CRON = "([^"]+)"/g)].map((m) => m[1]);
 		expect(handled).toEqual(["0 6 * * MON", "0 5 * * *"]);
-		expect(configs.gateway.triggers).toEqual(handled.map((schedule) => ({ type: "scheduled", schedule })));
+		expect(configs.gateway.triggers?.filter((t) => t.type === "scheduled")).toEqual(handled.map((schedule) => ({ type: "scheduled", schedule })));
+	});
+
+	it("sends notifications from the orchestrator to the gateway on one queue, and nowhere else", () => {
+		const shared = readFileSync(join(root, "packages/shared/src/notify.ts"), "utf8");
+		const queue = /export const NOTIFY_QUEUE = "([^"]+)"/.exec(shared)?.[1];
+		const deadLetter = /export const NOTIFY_DEAD_LETTER_QUEUE = "([^"]+)"/.exec(shared)?.[1];
+		expect(queue).toBeDefined();
+		// The orchestrator only produces; the gateway, which holds the webhook secret, only consumes.
+		expect(Object.entries(configs.orchestrator.env).filter(([, b]) => b.type === "queue")).toEqual([["NOTIFY", { type: "queue", name: queue }]]);
+		expect(bindingsOfType(configs.gateway, "queue")).toEqual([]);
+		expect(bindingsOfType(configs.broker, "queue")).toEqual([]);
+		expect(configs.gateway.triggers?.filter((t) => t.type === "queue")).toEqual([
+			expect.objectContaining({ type: "queue", name: queue, deadLetterQueue: deadLetter }),
+		]);
+		// scripts/deploy.mjs creates both queues: cf deploy does not.
+		const deploy = readFileSync(join(root, "scripts/deploy.mjs"), "utf8");
+		expect(/const QUEUES = \[([^\]]+)\]/.exec(deploy)?.[1]).toBe(`"${queue}", "${deadLetter}"`);
 	});
 });
 
@@ -156,6 +173,28 @@ describe("safe defaults (a fresh clone changes nothing)", () => {
 		}
 		expect(failure?.status).toBe(1);
 		expect(failure?.stderr).toContain("unset it before deploying");
+	});
+
+	it("will not deploy proposals without approvers, or with a misspelled template", () => {
+		const attempt = (extra: Record<string, string>) => {
+			try {
+				execFileSync("node", ["scripts/deploy.mjs", "--dry-run"], { cwd: root, env: { ...cleanEnv(), ...extra }, stdio: "pipe" });
+				return null;
+			} catch (err) {
+				return (err as { stderr: Buffer }).stderr.toString();
+			}
+		};
+		expect(attempt({ SECOPS_PROPOSALS_ENABLED: "true", SECOPS_ALLOWED_TEMPLATES: "T1_ratelimit_fingerprint_path" })).toContain("SECOPS_APPROVERS is empty");
+		expect(attempt({ SECOPS_ALLOWED_TEMPLATES: "T1_ratelimit" })).toContain("unknown template IDs: T1_ratelimit");
+		expect(attempt({ SECOPS_PROPOSALS_ENABLED: "true", SECOPS_APPROVERS: "a@example.com" })).toContain("SECOPS_ALLOWED_TEMPLATES is empty");
+	});
+
+	it("checks template IDs against the list in @secops/shared", () => {
+		const shared = /export const TEMPLATE_IDS = \[([^\]]+)\]/.exec(readFileSync(join(root, "packages/shared/src/types.ts"), "utf8"))?.[1];
+		const deploy = /const TEMPLATE_IDS = \[([^\]]+)\]/.exec(readFileSync(join(root, "scripts/deploy.mjs"), "utf8"))?.[1];
+		const ids = (list: string | undefined) => [...(list ?? "").matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+		expect(ids(deploy)).toEqual(ids(shared));
+		expect(ids(deploy).length).toBe(4);
 	});
 });
 
@@ -241,7 +280,7 @@ describe("source rules", () => {
 	it("ships an example for every secret, and commits no real .dev.vars", () => {
 		for (const [key, secrets] of [
 			["broker", ["CF_READ_TOKEN", "CF_WRITE_TOKEN", "APPROVAL_KEY"]],
-			["gateway", ["WEBHOOK_SECRET", "APPROVAL_KEY", "ADMINS"]],
+			["gateway", ["WEBHOOK_SECRET", "APPROVAL_KEY", "ADMINS", "NOTIFY_WEBHOOK_URL"]],
 		] as const) {
 			const example = readFileSync(join(root, WORKERS[key], ".dev.vars.example"), "utf8");
 			for (const name of secrets) expect(example, `${key} ${name}`).toMatch(new RegExp(`^${name}=$`, "m"));

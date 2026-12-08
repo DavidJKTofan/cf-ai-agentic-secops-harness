@@ -9,6 +9,7 @@ import { escapeHtml, html } from "../src/ui/html.ts";
 import { isTrustedUrl, linkContext, linkify, workflowInstanceUrl } from "../src/ui/links.ts";
 import { caseView, fake, form, newZone, openCalls, request, seeded } from "./helpers.ts";
 import { outcomeSummary } from "../src/ui/next-steps.ts";
+import { caseDetail, caseRefreshSeconds } from "../src/ui/case-detail.ts";
 
 /** The policy for the test team domain (TEAM_DOMAIN in test/bindings.ts). */
 const CSP = contentSecurityPolicy(TEAM);
@@ -76,6 +77,41 @@ describe("case page", () => {
 		const page = await (await request(`/cases/${view.id}`)).text();
 		expect(page).toMatch(/value="approve" disabled>/);
 		expect(page).toContain("You opened this case");
+	});
+
+	it("shows decision forms only to approvers, and the four-eyes note only when four-eyes is on", async () => {
+		const { view } = await seeded({ openedBy: "bob@example.com" });
+		const as = (opts: { canDecide?: boolean; fourEyes?: boolean }) => String(caseDetail(view, { email: "bob@example.com", ...opts }));
+		const watcher = as({ canDecide: false });
+		expect(watcher).not.toContain('<form class="decide"');
+		expect(watcher).toContain("Waiting for an approver");
+		expect(watcher).toContain("Only the approvers this deployment lists can decide");
+		expect(as({ canDecide: true, fourEyes: true })).toContain("You opened this case");
+		const single = as({ canDecide: true, fourEyes: false });
+		expect(single).toContain('<form class="decide"');
+		expect(single).not.toContain("You opened this case");
+	});
+
+	it("says a decision was recorded and follows the case while the harness applies it", async () => {
+		const { view, proposal } = await seeded();
+		const approval = {
+			id: crypto.randomUUID(),
+			proposalId: proposal.id,
+			stage: "log" as const,
+			approver: "carol@example.com",
+			decision: "approve" as const,
+			requestSha256: proposal.requestSha256,
+			expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+			note: null,
+			decidedAt: new Date().toISOString(),
+		};
+		await fake().__seed({ ...view, pending: [], approvals: [approval] });
+		const page = await (await request(`/cases/${view.id}`)).text();
+		expect(page).toContain("Decision recorded: applying");
+		expect(page).toContain("<strong>carol@example.com</strong> chose to approve");
+		expect(page).toContain('<meta http-equiv="refresh" content="4">');
+		expect(page).not.toContain('<form class="decide"');
+		expect(caseRefreshSeconds({ status: "awaiting_approval", pending: [{ proposalId: proposal.id, stage: "log" }] })).toBeUndefined();
 	});
 
 	it("shows Block and Roll back once the rule has been observed, with a diff for the rollback", async () => {
@@ -153,7 +189,7 @@ describe("case page", () => {
 			evidence: [item("ev-security-events", "security_analytics", policy), item("ev-traffic-baseline", "traffic_analytics", policy), item("ev-rules-custom", "rulesets_api", policy), item("ev-intel", "intel", "no security events to enrich")],
 			analyses: [rejected("traffic"), rejected("configuration")],
 		};
-		const steps = outcomeSummary(view, { accountId: null }, "someone@example.com").steps.map((s) => `${s.text}|${s.why ?? ""}`);
+		const steps = outcomeSummary(view, { accountId: null }, { email: "someone@example.com", canDecide: true, fourEyes: true }).steps.map((s) => `${s.text}|${s.why ?? ""}`);
 		expect(steps.filter((s) => s.includes("by hand"))).toHaveLength(1);
 		const grouped = steps.find((s) => s.includes("4 evidence items were not checked"))!;
 		// One reason line for the three items that share it, one for the other.

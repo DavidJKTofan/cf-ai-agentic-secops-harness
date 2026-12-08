@@ -135,8 +135,22 @@ function securityAnalytics(): Step {
 	return { text: html`Explore the window in ${ext(dashZone("security/analytics"), "Security Analytics")}: filter by the top JA4, client IP, ASN and path cited in the claims.` };
 }
 
+/** Who is looking at the case page, and what they may do. */
+export interface Viewer {
+	email: string;
+	/** APPROVERS is empty or lists them. */
+	canDecide: boolean;
+	/** FOUR_EYES as deployed. */
+	fourEyes: boolean;
+}
+
+/** A decision was recorded and the Workflow has not yet moved the case on. */
+export function isApplyingDecision(v: Pick<CaseView, "status" | "pending">): boolean {
+	return isAwaitingDecision(v.status) && v.pending.length === 0;
+}
+
 /** The outcome card's content for any case, open or closed. */
-export function outcomeSummary(v: CaseView, ctx: LinkContext, viewer: string): OutcomeSummary {
+export function outcomeSummary(v: CaseView, ctx: LinkContext, viewer: Viewer): OutcomeSummary {
 	const f = v.finding;
 	const classification = f ? CLASSIFICATION_LABELS[f.classification].label : null;
 	const claimCount = f?.claims.length ?? 0;
@@ -151,12 +165,23 @@ export function outcomeSummary(v: CaseView, ctx: LinkContext, viewer: string): O
 			steps: tail([{ text: html`Nothing to do yet. Nothing on the zone changes without a signed approval.` }, wf]),
 		};
 	}
+	if (isApplyingDecision(v)) {
+		const last = [...v.approvals].sort((a, b) => a.decidedAt.localeCompare(b.decidedAt)).at(-1);
+		return {
+			tone: "info",
+			title: "Decision recorded: applying",
+			headline: last
+				? html`<strong>${last.approver}</strong> chose to ${last.decision} ${when(last.decidedAt)}. The harness is acting on it; this page refreshes on its own.`
+				: html`A decision was recorded. The harness is acting on it; this page refreshes on its own.`,
+			steps: tail([{ text: html`Nothing to do now.` }, wf]),
+		};
+	}
 	if (v.status === "awaiting_approval") {
 		const p = v.proposals.find((x) => v.pending.some((q) => q.proposalId === x.id));
-		const own = v.openedBy.toLowerCase() === viewer.toLowerCase();
+		const own = viewer.fourEyes && v.openedBy.toLowerCase() === viewer.email.toLowerCase();
 		return {
 			tone: "warn",
-			title: "Your decision is needed",
+			title: viewer.canDecide ? "Your decision is needed" : "Waiting for an approver",
 			headline:
 				v.trigger === "expiry"
 					? html`An expired harness rule waits for approval to be disabled.`
@@ -164,10 +189,12 @@ export function outcomeSummary(v: CaseView, ctx: LinkContext, viewer: string): O
 			steps: tail([
 				{ text: html`Read the claims below and open the evidence each one cites.` },
 				{ text: html`Check the <a href="#proposals">exact request body and its diff</a>: that is what the broker will send, byte for byte.` },
-				{
-					text: html`<a href="#proposals">Approve or reject</a> the proposal.`,
-					why: own ? "You opened this case: with four-eyes on (the default) you can reject but not approve." : p?.expiresAt ? `The rule would expire ${when(p.expiresAt)}.` : undefined,
-				},
+				viewer.canDecide
+					? {
+							text: html`<a href="#proposals">Approve or reject</a> the proposal.`,
+							why: own ? "You opened this case: with four-eyes on you can reject but not approve." : p?.expiresAt ? `The rule would expire ${when(p.expiresAt)}.` : undefined,
+						}
+					: { text: html`An approver decides; only the people this deployment lists as approvers can.` },
 				wf,
 			]),
 		};
@@ -190,7 +217,9 @@ export function outcomeSummary(v: CaseView, ctx: LinkContext, viewer: string): O
 				impact
 					? { text: html`Review what the rule matched in <a href="${path("cases", v.id, "evidence", impact.packageVersion, impact.id)}"><code>ev-impact</code></a>.` }
 					: { text: html`Review the rule's matches in ${ext(dashZone("security/analytics"), "Security Analytics")}.` },
-				{ text: html`<a href="#proposals">Choose Block or Roll back</a>. Rejecting keeps the rule in Log until it expires.` },
+				viewer.canDecide
+					? { text: html`<a href="#proposals">Choose Block or Roll back</a>. Rejecting keeps the rule in Log until it expires.` }
+					: { text: html`An approver chooses Block or Roll back; rejecting keeps the rule in Log until it expires.` },
 				wf,
 			]),
 		};

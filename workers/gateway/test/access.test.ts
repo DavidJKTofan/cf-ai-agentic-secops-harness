@@ -5,7 +5,9 @@ import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
 import { identify, teamHost } from "../src/access.ts";
 import worker from "../src/index.ts";
-import { accessToken } from "./access-keys.ts";
+import { http, HttpResponse } from "msw";
+import { accessToken, CERTS_URL, certsHandler } from "./access-keys.ts";
+import { network } from "./network.ts";
 import { AUD, TEAM } from "./bindings.ts";
 import { ORIGIN, request } from "./helpers.ts";
 
@@ -58,6 +60,32 @@ describe("Access token verification", () => {
 		// "bnVsbA" is base64url for "null".
 		for (const token of [`bnVsbA.${payload}.AAAA`, `${header}.${payload}.AAAAA`]) {
 			expect((await request("/cases", { as: null, headers: { "Cf-Access-Jwt-Assertion": token } })).status, token.slice(0, 12)).toBe(403);
+		}
+	});
+
+	it("keeps using the cached keys for up to an hour while the certs endpoint fails, fetching once at a time", async () => {
+		const DAY = 86_400_000;
+		const base = Date.now() + 10 * DAY; // past any keys earlier tests cached
+		const token = await accessToken("bob@example.com", { claims: { exp: Math.floor((base + DAY) / 1000) } });
+		let fetches = 0;
+		network.use(
+			http.get(CERTS_URL, async (info) => {
+				fetches++;
+				return certsHandler.run({ request: info.request, requestId: crypto.randomUUID() }).then((r) => r!.response!);
+			}),
+		);
+		const ok = { ok: true, identity: { email: "bob@example.com", via: "jwt" } };
+		// Concurrent requests with expired keys share one fetch.
+		const results = await Promise.all(Array.from({ length: 5 }, () => identify(withToken(token), env, noCtx, base)));
+		expect(results).toEqual(Array(5).fill(ok));
+		expect(fetches).toBe(1);
+
+		network.use(http.get(CERTS_URL, () => new HttpResponse(null, { status: 503 })));
+		try {
+			expect(await identify(withToken(token), env, noCtx, base + 10 * 60_000)).toEqual(ok);
+			expect(await identify(withToken(token), env, noCtx, base + 2 * 60 * 60_000)).toEqual({ ok: false, reason: "could not load Access keys: certs endpoint returned 503" });
+		} finally {
+			network.use(certsHandler);
 		}
 	});
 
