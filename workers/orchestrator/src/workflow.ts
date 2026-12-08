@@ -24,6 +24,7 @@ import {
 	type Stage,
 } from "@secops/shared";
 import { caseContext, runSpecialist, synthesizeCase, validateSpecialist, type Attempt } from "./analyze/index.ts";
+import { noCandidateReason } from "./analyze/synthesis.ts";
 import type { ModelRunner } from "./analyze/model.ts";
 import { specialistsFor } from "./analyze/specialists/index.ts";
 import { broker } from "./broker.ts";
@@ -216,7 +217,7 @@ export class SecOpsCase extends WorkflowEntrypoint<Env, CaseParams> {
 		// 3. Report, or propose the narrowest allowed change.
 		if (finding.claims.length === 0) return this.close(step, caseId, "insufficient_evidence", "no claim survived validation");
 		if (!settings.proposalsEnabled) return this.close(step, caseId, "report_only", "proposals are disabled (PROPOSALS_ENABLED is not \"true\")");
-		if (finding.candidates.length === 0) return this.close(step, caseId, "no_action", "no specialist recommended a template that passed validation");
+		if (finding.candidates.length === 0) return this.close(step, caseId, "no_action", noCandidateReason(finding));
 		const plan = await step.do("zone plan", COLLECT_STEP, (ctx) => readZonePlan(deps.broker, params.zoneId, attempts(ctx, COLLECT_STEP)));
 		const { candidate, skipped } = chooseCandidate(finding, settings.allowedTemplates, plan);
 		if (!candidate) {

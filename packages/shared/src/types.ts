@@ -207,6 +207,11 @@ export interface Finding {
 	recommendedBy: string | null;
 	/** Every validated recommendation, narrowest first. */
 	candidates: TemplateCandidate[];
+	/**
+	 * Recommendations that did not become candidates, each with why: dropped by validation,
+	 * or not fitting the classification. Absent when there were none (and on older findings).
+	 */
+	passedOver?: string[];
 }
 
 // ── Rule changes ───────────────────────────────────────────────────────────

@@ -1,7 +1,7 @@
 // Validation in code (build spec 5.3) and deterministic synthesis.
 import { describe, expect, it } from "vitest";
 import type { ValidatedAnalysis } from "@secops/shared";
-import { synthesize } from "../src/analyze/synthesis.ts";
+import { noCandidateReason, synthesize } from "../src/analyze/synthesis.ts";
 import { traffic } from "../src/analyze/specialists/traffic.ts";
 import { configuration } from "../src/analyze/specialists/configuration.ts";
 import { exposure } from "../src/analyze/specialists/exposure.ts";
@@ -224,6 +224,27 @@ describe("synthesize", () => {
 		expect(withAttack.candidates).toEqual([]);
 		const benign = synthesize([analysis({ classification: "benign_automation", recommendedTemplate: "T2_custom_rule_path_signal", parameters: { path: PATH, signal: "bot_score_low" } })]);
 		expect(benign.candidates).toEqual([]);
+	});
+
+	it("says why nothing can be proposed: no recommendation, or each one passed over and why", () => {
+		const none = synthesize([analysis({}), analysis({ specialist: "configuration", classification: "insufficient_evidence" })]);
+		expect(none.passedOver).toBeUndefined();
+		expect(noCandidateReason(none)).toBe("no specialist recommended a rule change; the findings are the report");
+
+		const dropped = synthesize([
+			analysis({
+				dropped: [{ claim: { recommended_template: "T1_ratelimit_fingerprint_path", parameters: { path: PATH, fingerprint: JA4 } }, reason: "parameter fingerprint does not appear in the cited evidence" }],
+			}),
+			analysis({ specialist: "configuration", classification: "automated_scanning", recommendedTemplate: "T4_false_positive_exception", parameters: { path: PATH, managedRulesetId: "a".repeat(32), ruleId: "b".repeat(32) } }),
+		]);
+		expect(dropped.candidates).toEqual([]);
+		expect(noCandidateReason(dropped)).toBe(
+			"no recommended rule change could be used: traffic recommended T1_ratelimit_fingerprint_path, dropped by validation: parameter fingerprint does not appear in the cited evidence; " +
+				"configuration recommended T4_false_positive_exception, which does not fit the classification automated_scanning",
+		);
+		// A dropped claim that is not a recommendation is not a passed-over recommendation.
+		expect(synthesize([analysis({ dropped: [{ claim: { text: "x" }, reason: "cites unknown evidence" }] })]).passedOver).toBeUndefined();
+		expect(noCandidateReason({ passedOver: Array(20).fill("x".repeat(60)) }).length).toBe(500);
 	});
 
 	it("ignores rejected analyses and reports insufficient evidence when nothing is left", () => {
