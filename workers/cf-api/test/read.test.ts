@@ -397,7 +397,7 @@ describe("managedRules", () => {
 		},
 	});
 
-	it("returns each rule's ID, description and categories only, read with the read token", async () => {
+	it("returns each rule's ID, description, categories, default action and enabled only, read with the read token", async () => {
 		let seen: { url: string; auth: string } | null = null;
 		network.use(
 			http.get(RULESET_URL, ({ request }) => {
@@ -431,8 +431,8 @@ describe("managedRules", () => {
 				name: "Cloudflare Managed Ruleset",
 				version: "93",
 				rules: [
-					{ id: MANAGED_RULE, description: "PHP-FPM - CVE:CVE-2026-129289", categories: ["cve-2026-129289", "php"] },
-					{ id: "9".repeat(32), description: "", categories: [] },
+					{ id: MANAGED_RULE, description: "PHP-FPM - CVE:CVE-2026-129289", categories: ["cve-2026-129289", "php"], action: "log", enabled: true },
+					{ id: "9".repeat(32), description: "", categories: [], action: "", enabled: true },
 				],
 			},
 		});

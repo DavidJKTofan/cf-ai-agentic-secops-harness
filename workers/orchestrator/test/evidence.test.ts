@@ -2,16 +2,18 @@
 // sealed manifests, and the collectors' status rules.
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { sha256Hex, type BrokerRpc, type CaseParams } from "@secops/shared";
+import { sha256Hex, type BrokerRpc, type CaseParams, type ManagedRuleInfo } from "@secops/shared";
 import { broker } from "../src/broker.ts";
 import { insertCase } from "../src/cases.ts";
 import type { CollectContext } from "../src/collect/common.ts";
 import { collectImpact } from "../src/collect/impact.ts";
 import { runCollector } from "../src/collect/index.ts";
 import { intel } from "../src/collect/intel.ts";
-import { rules } from "../src/collect/rules.ts";
+import { effectiveOnZone, type OnZone } from "../src/collect/managed-coverage.ts";
+import { rules, summarizeRuleset, type ExecuteOverrides, type RulesSummary } from "../src/collect/rules.ts";
 import { securityEvents } from "../src/collect/security-events.ts";
 import { trafficBaseline } from "../src/collect/traffic-baseline.ts";
+import { zeroWireRuleMatches } from "../src/collect/zero-wire-rule-matches.ts";
 import { briefingRules, cvesIn, matchBriefingRules, zeroWireRules, type BriefingRule } from "../src/collect/zero-wire-rules.ts";
 import { summarizeBriefing } from "../src/collect/zero-wire.ts";
 import { getItem, itemKey, listItems, manifestKey, putOnce, readRaw, sealPackage, storeItem, toFacts, type EvidenceDraft } from "../src/evidence-store.ts";
@@ -359,15 +361,15 @@ describe("Zero Wire rule names to managed rule IDs", () => {
 		name: "Cloudflare Managed Ruleset",
 		version: "93",
 		rules: [
-			{ id: id("a"), description: "PHP-FPM - CVE:CVE-2026-129289", categories: [] },
-			{ id: id("b"), description: "PHP Remote Code Execution Attack (CVE-2026-109618, CVE-2026-109619)", categories: [] },
-			{ id: id("c"), description: "PHP Remote Code Execution Attack (CVE-2026-109618, CVE-2026-109619) #2", categories: [] },
+			{ id: id("a"), description: "PHP-FPM - CVE:CVE-2026-129289", categories: [], action: "block", enabled: true },
+			{ id: id("b"), description: "PHP Remote Code Execution Attack (CVE-2026-109618, CVE-2026-109619)", categories: [], action: "block", enabled: true },
+			{ id: id("c"), description: "PHP Remote Code Execution Attack (CVE-2026-109618, CVE-2026-109619) #2", categories: [], action: "block", enabled: true },
 			// Renamed since the briefing was written; the CVEs still identify it.
-			{ id: id("d"), description: "Ruby - Heap Overflow - Integer Parsing - CVE:CVE-2026-132825", categories: [] },
-			{ id: id("e"), description: "PHP SOAP - CVE:CVE-2026-15353, CVE:CVE-2026-129506", categories: [] },
+			{ id: id("d"), description: "Ruby - Heap Overflow - Integer Parsing - CVE:CVE-2026-132825", categories: [], action: "block", enabled: true },
+			{ id: id("e"), description: "PHP SOAP - CVE:CVE-2026-15353, CVE:CVE-2026-129506", categories: [], action: "block", enabled: true },
 		],
 	};
-	const free = { ...paid, rulesetId: FREE_MANAGED_RULESET, name: "Cloudflare Free Managed Ruleset", rules: [{ id: id("f"), description: "PHP-FPM - CVE:CVE-2026-129289", categories: [] }] };
+	const free = { ...paid, rulesetId: FREE_MANAGED_RULESET, name: "Cloudflare Free Managed Ruleset", rules: [{ id: id("f"), description: "PHP-FPM - CVE:CVE-2026-129289", categories: [], action: "block", enabled: true }] };
 
 	it("matches by exact description, or by exactly the same CVEs in one rule only", () => {
 		const { matches, unmatched } = matchBriefingRules(
@@ -379,14 +381,14 @@ describe("Zero Wire rule names to managed rule IDs", () => {
 			[paid, free],
 		);
 		expect(matches).toEqual([
-			{ name: "PHP-FPM - CVE:CVE-2026-129289", managedRulesetId: CLOUDFLARE_MANAGED_RULESET, ruleId: id("a"), matchedBy: "description", defaultAction: "log" },
-			{ name: "PHP-FPM - CVE:CVE-2026-129289", managedRulesetId: FREE_MANAGED_RULESET, ruleId: id("f"), matchedBy: "description", defaultAction: "log" },
+			{ name: "PHP-FPM - CVE:CVE-2026-129289", managedRulesetId: CLOUDFLARE_MANAGED_RULESET, ruleId: id("a"), matchedBy: "description", briefingDefaultAction: "log" },
+			{ name: "PHP-FPM - CVE:CVE-2026-129289", managedRulesetId: FREE_MANAGED_RULESET, ruleId: id("f"), matchedBy: "description", briefingDefaultAction: "log" },
 			{
 				name: "PHP Remote Code Execution Attack (CVE-2026-109618, CVE-2026-109619) #2",
 				managedRulesetId: CLOUDFLARE_MANAGED_RULESET,
 				ruleId: id("c"),
 				matchedBy: "description",
-				defaultAction: "block",
+				briefingDefaultAction: "block",
 			},
 			{
 				name: "Ruby - Heap Overflow - CVE:CVE-2026-132825",
@@ -394,7 +396,7 @@ describe("Zero Wire rule names to managed rule IDs", () => {
 				ruleId: id("d"),
 				matchedBy: "cves",
 				description: "Ruby - Heap Overflow - Integer Parsing - CVE:CVE-2026-132825",
-				defaultAction: "log",
+				briefingDefaultAction: "log",
 			},
 		]);
 		expect(unmatched).toEqual([]);
@@ -450,7 +452,7 @@ describe("Zero Wire rule names to managed rule IDs", () => {
 		it("records the matched rule ID with its ruleset, name and how it matched, reading only deployed rulesets", async () => {
 			const params = await zeroWireCase();
 			await fakeBroker().__configure(params.zoneId, {
-				managedRules: { [CLOUDFLARE_MANAGED_RULESET]: [{ id: MANAGED_RULE, description: FPM.name, categories: ["cve-2026-129289"] }] },
+				managedRules: { [CLOUDFLARE_MANAGED_RULESET]: [{ id: MANAGED_RULE, description: FPM.name, categories: ["cve-2026-129289"], action: "block", enabled: true }] },
 			});
 			await storeBriefing(params, [FPM, { name: "Ruby - Integer Overflow - GHSA-87fm-7w84-j2px", plans: ["free", "paid"], cves: [] }]);
 			await storeRules(params);
@@ -467,7 +469,19 @@ describe("Zero Wire rule names to managed rule IDs", () => {
 				briefingRules: 2,
 				rulesets: [{ managedRulesetId: CLOUDFLARE_MANAGED_RULESET, name: "Cloudflare Managed Ruleset", version: "88", ruleCount: 1 }],
 				matches: [
-					{ name: FPM.name, managedRulesetId: CLOUDFLARE_MANAGED_RULESET, ruleId: MANAGED_RULE, matchedBy: "description", defaultAction: "log", overriddenOnZone: false },
+					{
+						name: FPM.name,
+						managedRulesetId: CLOUDFLARE_MANAGED_RULESET,
+						ruleId: MANAGED_RULE,
+						matchedBy: "description",
+						briefingDefaultAction: "log",
+						ruleDefault: { action: "block", enabled: true },
+						onZone: {
+							coverage: "blocks",
+							deployments: [{ executeRuleId: MANAGED_EXECUTE_RULE, action: "block", actionDecidedBy: "rule_default", enabled: true, enabledDecidedBy: "rule_default" }],
+							exceptions: [],
+						},
+					},
 				],
 				unmatched: [{ name: "Ruby - Integer Overflow - GHSA-87fm-7w84-j2px", reason: "no rule has this description, and the briefing gives no CVE for it" }],
 			});
@@ -476,31 +490,56 @@ describe("Zero Wire rule names to managed rule IDs", () => {
 			expect(reads).toEqual([{ method: "managedRules", rulesetId: CLOUDFLARE_MANAGED_RULESET }]);
 		});
 
-		it("flags a matched rule the zone already overrides", async () => {
+		/** A managed phase whose one execute rule runs the Cloudflare Managed Ruleset with these overrides. */
+		const deployedWith = (overrides: Record<string, unknown>, extra: Array<Record<string, unknown>> = []) => ({
+			http_request_firewall_managed: {
+				id: RULESET_MANAGED,
+				version: "7",
+				rules: [
+					...extra,
+					{
+						id: MANAGED_EXECUTE_RULE,
+						description: "Cloudflare Managed Ruleset",
+						action: "execute",
+						enabled: true,
+						expression: "true",
+						action_parameters: { id: CLOUDFLARE_MANAGED_RULESET, overrides },
+					},
+				],
+			},
+		});
+		const onZoneOf = (item: EvidenceDraft | undefined) => (item!.summary.matches as Array<{ onZone: OnZone }>)[0]!.onZone;
+
+		it("works out a rule that ships with Block but logs because the team runs the whole ruleset in Log", async () => {
 			const params = await zeroWireCase();
 			await fakeBroker().__configure(params.zoneId, {
-				managedRules: { [CLOUDFLARE_MANAGED_RULESET]: [{ id: MANAGED_RULE, description: FPM.name, categories: [] }] },
-				rulesets: {
-					http_request_firewall_managed: {
-						id: RULESET_MANAGED,
-						version: "7",
-						rules: [
-							{
-								id: MANAGED_EXECUTE_RULE,
-								description: "Cloudflare Managed Ruleset",
-								action: "execute",
-								enabled: true,
-								expression: "true",
-								action_parameters: { id: CLOUDFLARE_MANAGED_RULESET, overrides: { rules: [{ id: MANAGED_RULE, action: "block" }] } },
-							},
-						],
-					},
-				},
+				managedRules: { [CLOUDFLARE_MANAGED_RULESET]: [{ id: MANAGED_RULE, description: FPM.name, categories: ["new"], action: "block", enabled: true }] },
+				// The rule override only enables another rule: the ruleset-wide Log still decides this one.
+				rulesets: deployedWith({ action: "log", rules: [{ id: "8".repeat(32), enabled: true }] }, [
+					{ id: "9".repeat(32), action: "skip", enabled: true, expression: 'http.request.uri.path eq "/hook"', action_parameters: { rulesets: [CLOUDFLARE_MANAGED_RULESET] } },
+				]),
+			});
+			await storeBriefing(params, [{ ...FPM, default_action: "block" }]);
+			await storeRules(params);
+			const [item] = await zeroWireRules.collect(ctx(params));
+			expect((item!.summary.matches as Array<Record<string, unknown>>)[0]).toMatchObject({ briefingDefaultAction: "block", ruleDefault: { action: "block", enabled: true } });
+			expect(onZoneOf(item)).toEqual({
+				coverage: "logs_only",
+				deployments: [{ executeRuleId: MANAGED_EXECUTE_RULE, action: "log", actionDecidedBy: "ruleset_override", enabled: true, enabledDecidedBy: "rule_default" }],
+				exceptions: ["9".repeat(32)],
+			});
+		});
+
+		it("records a rule override as the team's decision", async () => {
+			const params = await zeroWireCase();
+			await fakeBroker().__configure(params.zoneId, {
+				managedRules: { [CLOUDFLARE_MANAGED_RULESET]: [{ id: MANAGED_RULE, description: FPM.name, categories: [], action: "block", enabled: true }] },
+				rulesets: deployedWith({ rules: [{ id: MANAGED_RULE, action: "log" }] }),
 			});
 			await storeBriefing(params, [FPM]);
 			await storeRules(params);
 			const [item] = await zeroWireRules.collect(ctx(params));
-			expect((item!.summary.matches as Array<{ overriddenOnZone: boolean }>)[0]!.overriddenOnZone).toBe(true);
+			expect(onZoneOf(item)).toMatchObject({ coverage: "logs_only", deployments: [{ action: "log", actionDecidedBy: "rule_override" }] });
 		});
 
 		it("records no_match when the zone deploys neither ruleset the feed refers to, without reading any", async () => {
@@ -548,5 +587,127 @@ describe("Zero Wire rule names to managed rule IDs", () => {
 			const [last] = await runCollector(zeroWireRules, ctx(params), { current: 4, max: 4 });
 			expect(last).toMatchObject({ id: "ev-zero-wire-rules", status: "not_checked", reason: expect.stringContaining("E_RETRYABLE") });
 		});
+
+		describe("each matched rule's own matches", () => {
+			async function matchedCase() {
+				const params = { ...(await zeroWireCase()), window: pastWindow(1) };
+				await fakeBroker().__configure(params.zoneId, {
+					managedRules: { [CLOUDFLARE_MANAGED_RULESET]: [{ id: MANAGED_RULE, description: FPM.name, categories: [], action: "block", enabled: true }] },
+				});
+				await storeBriefing(params, [FPM]);
+				await storeRules(params);
+				for (const d of await zeroWireRules.collect(ctx(params))) await storeItem(deps(), params.caseId, 1, d);
+				return params;
+			}
+
+			it("counts the matches of each matched rule ID on its own, by action", async () => {
+				const params = await matchedCase();
+				await fakeBroker().__configure(params.zoneId, {
+					matches: [
+						{ count: 30, dimensions: { action: "log", clientRequestPath: "/cgi-bin/x", clientAsn: 64496, clientCountryName: "US" } },
+						{ count: 2, dimensions: { action: "log", clientRequestPath: "/", clientAsn: 64497, clientCountryName: "DE" } },
+					],
+				});
+				const [item] = await zeroWireRuleMatches.collect(ctx(params));
+				expect(item).toMatchObject({ id: "ev-zero-wire-rule-matches", source: "security_analytics", status: "match" });
+				expect(item!.summary).toMatchObject({
+					windowComplete: true,
+					rules: [{ ruleId: MANAGED_RULE, name: FPM.name, totalMatches: 32, byAction: [{ value: "log", count: 32, share: 1 }], topPaths: [{ value: "/cgi-bin/x", count: 30 }, { value: "/", count: 2 }] }],
+				});
+				const calls = (await fakeBroker().__calls(params.zoneId)).filter((c) => c.method === "ruleMatches");
+				expect(calls.map((c) => c.ruleId)).toEqual([MANAGED_RULE]);
+			});
+
+			it("supports absence over a complete window, and is not checked without a matched rule ID", async () => {
+				const params = await matchedCase();
+				expect((await zeroWireRuleMatches.collect(ctx(params)))[0]).toMatchObject({ status: "absence_supported", summary: { rules: [{ totalMatches: 0 }] } });
+				const none = await zeroWireCase();
+				expect((await zeroWireRuleMatches.collect(ctx(none)))[0]).toMatchObject({ status: "not_checked", reason: "the briefing's managed rules were not matched to rule IDs" });
+			});
+
+			it("records not_checked when Security Analytics cannot be read", async () => {
+				const params = await matchedCase();
+				await fakeBroker().__configure(params.zoneId, { fail: { matches: "[E_UPSTREAM] GraphQL failed" } });
+				const [item] = await runCollector(zeroWireRuleMatches, ctx(params), { current: 1, max: 1 });
+				expect(item).toMatchObject({ id: "ev-zero-wire-rule-matches", status: "not_checked", reason: expect.stringContaining("E_UPSTREAM") });
+			});
+		});
+	});
+});
+
+describe("what a managed rule does on the zone", () => {
+	const RULE: ManagedRuleInfo = { id: MANAGED_RULE, description: "x", categories: ["php", "rce"], action: "block", enabled: true };
+	const execute = (overrides?: ExecuteOverrides, id = MANAGED_EXECUTE_RULE) => ({
+		id,
+		ref: null,
+		action: "execute",
+		enabled: true,
+		description: "Cloudflare Managed Ruleset",
+		harness: false,
+		executes: CLOUDFLARE_MANAGED_RULESET,
+		overriddenRuleIds: (overrides?.rules ?? []).map((r) => r.id),
+		...(overrides ? { overrides } : {}),
+	});
+	const phase = (...rules: Array<ReturnType<typeof execute>>): Partial<RulesSummary> => ({ exists: true, ruleCount: rules.length, rules });
+	const on = (p: Partial<RulesSummary>, rule = RULE) => effectiveOnZone(rule, CLOUDFLARE_MANAGED_RULESET, p);
+
+	it("takes the rule's default when nothing overrides it", () => {
+		expect(on(phase(execute()))).toMatchObject({ coverage: "blocks", deployments: [{ action: "block", actionDecidedBy: "rule_default" }] });
+		expect(on(phase(execute()), { ...RULE, action: "log" }).coverage).toBe("logs_only");
+		expect(on(phase(execute()), { ...RULE, enabled: false }).coverage).toBe("disabled");
+	});
+
+	it("lets a rule override win over tags, and the last matching tag win over earlier ones and the ruleset", () => {
+		const tags = { action: "log", categories: [{ category: "php", action: "block" }, { category: "rce", action: "managed_challenge" }, { category: "other", action: "log" }] };
+		expect(on(phase(execute(tags)))).toMatchObject({ coverage: "blocks", deployments: [{ action: "managed_challenge", actionDecidedBy: "tag_override:rce" }] });
+		expect(on(phase(execute({ ...tags, rules: [{ id: MANAGED_RULE, action: "log" }] })))).toMatchObject({
+			coverage: "logs_only",
+			deployments: [{ action: "log", actionDecidedBy: "rule_override" }],
+		});
+	});
+
+	it("resolves action and enabled separately: a rule override that only enables keeps the ruleset's action", () => {
+		expect(on(phase(execute({ action: "log", enabled: false, rules: [{ id: MANAGED_RULE, enabled: true }] })))).toMatchObject({
+			coverage: "logs_only",
+			deployments: [{ action: "log", actionDecidedBy: "ruleset_override", enabled: true, enabledDecidedBy: "rule_override" }],
+		});
+		expect(on(phase(execute({ enabled: false }))).coverage).toBe("disabled");
+	});
+
+	it("reports mixed deployments, missing deployments, and what it cannot know", () => {
+		expect(on(phase(execute(), execute({ action: "log" }, "5".repeat(32)))).coverage).toBe("mixed");
+		expect(on({ exists: true, ruleCount: 0, rules: [] }).coverage).toBe("not_deployed");
+		expect(on({ exists: false }).coverage).toBe("not_deployed");
+		expect(on({ exists: true, ruleCount: 50, rules: [] })).toMatchObject({ coverage: "unknown", unknownReason: expect.stringContaining("every rule") });
+		// Evidence from before overrides were recorded: rule-level IDs only.
+		const old = { ...execute(), overriddenRuleIds: [MANAGED_RULE] };
+		expect(on(phase(old))).toMatchObject({ coverage: "unknown", unknownReason: expect.stringContaining("overrides") });
+		expect(on(phase(execute()), { ...RULE, action: "" }).coverage).toBe("unknown");
+	});
+
+	it("names a harness rule that already runs the rule", () => {
+		const harness = { ...execute({ enabled: false, rules: [{ id: MANAGED_RULE, enabled: true, action: "log" }] }, "c".repeat(32)), harness: true };
+		expect(on(phase(execute({ action: "log" }), harness))).toMatchObject({ coverage: "logs_only", harness: { ruleId: "c".repeat(32), action: "log" } });
+	});
+
+	it("records every override level in the rules summary", () => {
+		const summary = summarizeRuleset("http_request_firewall_managed", {
+			id: RULESET_MANAGED,
+			version: 3,
+			rules: [
+				{
+					id: MANAGED_EXECUTE_RULE,
+					action: "execute",
+					expression: "true",
+					action_parameters: { id: CLOUDFLARE_MANAGED_RULESET, overrides: { action: "log", categories: [{ category: "wordpress", enabled: false }], rules: [{ id: MANAGED_RULE, enabled: true }] } },
+				},
+				{ id: "9".repeat(32), action: "skip", expression: "true", action_parameters: { ruleset: "current", rulesets: [CLOUDFLARE_MANAGED_RULESET] } },
+			],
+		});
+		expect(summary.rules![0]).toMatchObject({
+			overriddenRuleIds: [MANAGED_RULE],
+			overrides: { action: "log", categories: [{ category: "wordpress", enabled: false }], rules: [{ id: MANAGED_RULE, enabled: true }] },
+		});
+		expect(summary.rules![1]).toMatchObject({ skipsRulesets: [CLOUDFLARE_MANAGED_RULESET], skipsRemaining: true });
 	});
 });

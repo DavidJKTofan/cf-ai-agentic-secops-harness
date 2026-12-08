@@ -7,6 +7,7 @@ import type { ManagedRuleInfo, ManagedRulesBody, ReadResult } from "@secops/shar
 import type { EvidenceDraft } from "../evidence-store.ts";
 import { getItem } from "../evidence-store.ts";
 import { notChecked, type Collector } from "./common.ts";
+import { effectiveOnZone } from "./managed-coverage.ts";
 import { RULES_IDS, type RulesSummary } from "./rules.ts";
 import { ZERO_WIRE_ID } from "./zero-wire.ts";
 
@@ -38,8 +39,8 @@ export interface RuleMatch {
 	matchedBy: "description" | "cves";
 	/** For a CVE match: the rule's description, which differs from the name. */
 	description?: string;
-	/** The briefing's default action for the rule (block or log), not the zone's. */
-	defaultAction: string | null;
+	/** What the briefing says Cloudflare ships the rule with (block or log): neither the rule's live default nor what this zone runs. */
+	briefingDefaultAction: string | null;
 }
 
 export interface RuleMiss {
@@ -90,7 +91,7 @@ export function matchBriefingRules(wanted: BriefingRule[], rulesets: ManagedRule
 			ruleId: rule.id,
 			matchedBy,
 			...(matchedBy === "cves" ? { description: rule.description.slice(0, 200) } : {}),
-			defaultAction: want.defaultAction,
+			briefingDefaultAction: want.defaultAction,
 		});
 		for (const { ruleset, label, rules } of indexed) {
 			const byName = rules.filter((r) => r.description === want.name);
@@ -169,7 +170,12 @@ export const zeroWireRules: Collector = {
 			.map((r) => ({ managedRulesetId: r.rulesetId, reason: (r.result.reason ?? "source unavailable").slice(0, 200) }));
 
 		const { matches, unmatched } = matchBriefingRules(wanted, read);
-		const overridden = (m: RuleMatch) => zoneExecutes(phase.rules ?? [], m.managedRulesetId).some((r) => r.overriddenRuleIds?.includes(m.ruleId));
+		// What each matched rule does on this zone: its live default, then the team's overrides.
+		const coverage = (m: RuleMatch) => {
+			const rule = read.find((b) => b.rulesetId === m.managedRulesetId)?.rules.find((r) => r.id === m.ruleId);
+			if (!rule) return {};
+			return { ruleDefault: { action: rule.action || null, enabled: rule.enabled }, onZone: effectiveOnZone(rule, m.managedRulesetId, phase) };
+		};
 		// A match stands on its own; without one, a ruleset that could not be read leaves the question open.
 		const status = matches.length > 0 ? "match" : missing.length > 0 ? "not_checked" : "no_match";
 		const draft: EvidenceDraft = {
@@ -183,8 +189,8 @@ export const zeroWireRules: Collector = {
 				briefingRules: wanted.length,
 				rulesets: read.map((b) => ({ managedRulesetId: b.rulesetId, name: FEED_RULESETS[b.rulesetId]!.name, version: b.version, ruleCount: b.rules.length })),
 				...(missing.length > 0 ? { notChecked: missing } : {}),
-				// overriddenOnZone: an execute rule on the zone overrides this rule, so its action may differ from defaultAction.
-				matches: matches.slice(0, 20).map((m) => ({ ...m, overriddenOnZone: overridden(m) })),
+				// onZone.coverage is what the rule does here; briefingDefaultAction and ruleDefault are only where it starts.
+				matches: matches.slice(0, 20).map((m) => ({ ...m, ...coverage(m) })),
 				unmatched,
 			},
 			raw: { rulesets: read, notChecked: missing },

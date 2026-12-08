@@ -16,7 +16,7 @@ const RULESET_IDS = {
 };
 const MANAGED_EXECUTE_RULE = "4".repeat(32);
 /** What managedRules returns for the Cloudflare Managed Ruleset unless a test sets scenario.managedRules. */
-const DEFAULT_MANAGED_RULES = [{ id: "6".repeat(32), description: "Generic Rules - Command Execution - Body", categories: ["generic", "rce"] }];
+const DEFAULT_MANAGED_RULES = [{ id: "6".repeat(32), description: "Generic Rules - Command Execution - Body", categories: ["generic", "rce"], action: "block", enabled: true }];
 
 // Thrown like the real broker's BrokerError (same class name), so the error crosses the
 // RPC boundary in the same shape as in production: "BrokerError: [E_CODE] message".

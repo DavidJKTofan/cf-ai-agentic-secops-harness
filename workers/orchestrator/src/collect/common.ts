@@ -113,6 +113,17 @@ export function topBy(rows: GroupRow[], dimension: string, n = 5, total?: number
 
 export const sum = (rows: GroupRow[]) => rows.reduce((total, r) => total + r.count, 0);
 
+/** One rule's matches (broker.ruleMatches rows), summarized: total and top values per dimension. */
+export function summarizeRuleMatches(rows: GroupRow[]) {
+	return {
+		totalMatches: sum(rows),
+		byAction: topBy(rows, "action"),
+		topPaths: topBy(rows, "clientRequestPath"),
+		topAsns: topBy(rows, "clientAsn"),
+		topCountries: topBy(rows, "clientCountryName", 3),
+	};
+}
+
 export function isWindowComplete(end: string, now: number): boolean {
 	return Date.parse(end) <= now;
 }

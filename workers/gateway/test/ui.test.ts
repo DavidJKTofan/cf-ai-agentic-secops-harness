@@ -201,6 +201,95 @@ describe("case page", () => {
 		expect(steps.find((s) => s.includes("rejected"))).toContain("<strong>traffic</strong> and <strong>configuration</strong> specialists");
 	});
 
+	describe("managed-rule coverage for a Zero Wire case", () => {
+		const RULE = "3".repeat(32);
+		const EXECUTE = "6".repeat(32);
+		const viewer = { email: "someone@example.com", canDecide: true, fourEyes: true };
+		async function zeroWireView(onZone: Record<string, unknown>, matches: Partial<CaseView["evidence"][number]> | null): Promise<CaseView> {
+			const base = await caseView();
+			const item = (id: string, source: EvidenceItem["source"], summary: Record<string, unknown>, status: EvidenceItem["status"] = "match"): CaseView["evidence"][number] => ({
+				...base.evidence[0]!,
+				id,
+				source,
+				status,
+				reason: undefined,
+				summary,
+			});
+			const evidence = [
+				item("ev-zero-wire-rules", "rulesets_api", {
+					matches: [{ name: "Code Injection - Anomalous URL Path", managedRulesetId: "e".repeat(32), ruleId: RULE, matchedBy: "description", briefingDefaultAction: "block", onZone }],
+				}),
+			];
+			if (matches) evidence.push({ ...item("ev-zero-wire-rule-matches", "security_analytics", {}), ...matches });
+			return {
+				...base,
+				trigger: "zero_wire",
+				zeroWire: { cveId: "CVE-2026-142748", briefingUrl: "https://radar.cloudflare.com/zero-wire/x" },
+				status: "closed",
+				outcome: "no_action",
+				outcomeReason: "no recommended rule change could be used: T3_managed_rule_override is not in ALLOWED_TEMPLATES",
+				pending: [],
+				finding: { classification: "automated_scanning", claims: [], evidenceIds: [], template: null, parameters: {}, recommendedBy: null, candidates: [] },
+				evidence,
+			};
+		}
+		const steps = (v: CaseView) => outcomeSummary(v, { accountId: null }, viewer).steps.map((s) => `${s.text}`);
+		const loggedRuleset = {
+			coverage: "logs_only",
+			deployments: [{ executeRuleId: EXECUTE, action: "log", actionDecidedBy: "ruleset_override", enabled: true, enabledDecidedBy: "rule_default" }],
+			exceptions: [],
+		};
+
+		it("leads with the coverage gap, its logged matches and how to block it, before generic scanning advice", async () => {
+			const v = await zeroWireView(loggedRuleset, {
+				summary: { windowComplete: true, rules: [{ ruleId: RULE, totalMatches: 1234, byAction: [{ value: "log", count: 1234, share: 1 }] }] },
+			});
+			const [first, ...rest] = steps(v);
+			expect(first).toContain("<strong>Coverage gap:</strong>");
+			expect(first).toContain(`(<code>${RULE}</code>) covers CVE-2026-142748 but only <strong>logs</strong> on this zone`);
+			expect(first).toContain(`a ruleset-wide override in execute rule <code>${EXECUTE}</code>`);
+			expect(first).toContain("It matched 1,234 request(s) (log: 1,234) in the case window. Those requests reached your origin.");
+			expect(first).toContain("add a rule override setting it to Block");
+			expect(first).toContain("Run one managed rule in Log, then Block");
+			expect(first).toContain('href="https://dash.cloudflare.com/?to=/:account/:zone/security/analytics"');
+			// The classification's generic advice comes after the briefing's own steps.
+			const scanning = rest.findIndex((s) => s.includes("/.env"));
+			const origin = rest.findIndex((s) => s.includes("Confirm whether this zone's origin runs"));
+			expect(origin).toBeGreaterThanOrEqual(0);
+			expect(scanning).toBeGreaterThan(origin);
+			expect(rest.some((s) => s.includes("SECOPS_ALLOWED_TEMPLATES"))).toBe(true);
+		});
+
+		it("suggests Block before exploitation when the rule logs but matched nothing over a complete window", async () => {
+			const v = await zeroWireView(loggedRuleset, { status: "absence_supported", summary: { windowComplete: true, rules: [{ ruleId: RULE, totalMatches: 0, byAction: [] }] } });
+			const [first] = steps(v);
+			expect(first).toContain("No request matched it in the case window.");
+			expect(first).toContain("Consider blocking it before exploitation starts.");
+			expect(first).not.toContain("reached your origin");
+		});
+
+		it("leaves a team's rule override to the team, and confirms a blocking rule", async () => {
+			const team = await zeroWireView({ ...loggedRuleset, deployments: [{ ...loggedRuleset.deployments[0], actionDecidedBy: "rule_override" }] }, null);
+			const [first] = steps(team);
+			expect(first).toContain("the harness will not change it");
+			expect(first).toContain("Its matches were not counted.");
+			expect(first).not.toContain("Run one managed rule in Log, then Block");
+			const blocking = await zeroWireView(
+				{ coverage: "blocks", deployments: [{ executeRuleId: EXECUTE, action: "block", actionDecidedBy: "rule_default", enabled: true, enabledDecidedBy: "rule_default" }], exceptions: ["9".repeat(32)] },
+				{ summary: { windowComplete: true, rules: [{ ruleId: RULE, totalMatches: 5, byAction: [{ value: "block", count: 5 }] }] } },
+			);
+			const [ok] = steps(blocking);
+			expect(ok).toContain("covers CVE-2026-142748 and blocks on this zone. It matched 5 request(s) (block: 5)");
+			expect(ok).toContain(`Exceptions may skip it where their expressions match: <code>${"9".repeat(32)}</code>`);
+			expect(ok).not.toContain("Coverage gap");
+		});
+
+		it("escapes evidence values it shows", async () => {
+			const v = await zeroWireView({ ...loggedRuleset, deployments: [{ ...loggedRuleset.deployments[0], executeRuleId: XSS }] }, null);
+			expect(steps(v)[0]).not.toContain("<script>");
+		});
+	});
+
 	it("links only URLs on trusted hosts in evidence, and collapses long evidence", async () => {
 		const long = JSON.stringify({ briefing: "https://radar.cloudflare.com/zero-wire/x", other: "https://evil.example/phish", js: "javascript:alert(1)", rows: Array.from({ length: 120 }, (_, i) => ({ i })) });
 		const { view } = await seeded({}, {}, { "ev-security-events": long });

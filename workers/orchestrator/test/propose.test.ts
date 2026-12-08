@@ -177,10 +177,25 @@ describe("buildProposal", () => {
 
 	it("refuses T3 for another managed ruleset, an overridden rule, or a scope it cannot see", async () => {
 		await expect(build({ ...T3, parameters: { managedRulesetId: OWASP, ruleId: MANAGED_RULE } }, managedWith({ executes: OWASP }))).rejects.toThrow(/Cloudflare Managed Ruleset/);
-		await expect(build(T3, managedWith({ overriddenRuleIds: [MANAGED_RULE] }))).rejects.toThrow(/already overrides managed rule/);
+		// Evidence without the override's fields: assume the team decided.
+		await expect(build(T3, managedWith({ overriddenRuleIds: [MANAGED_RULE] }))).rejects.toThrow(/already sets the action of managed rule/);
+		await expect(build(T3, managedWith({ overriddenRuleIds: [MANAGED_RULE], overrides: { rules: [{ id: MANAGED_RULE, action: "log" }] } }))).rejects.toThrow(
+			/already sets the action of managed rule/,
+		);
+		await expect(build(T3, managedWith({ overriddenRuleIds: [MANAGED_RULE], overrides: { rules: [{ id: MANAGED_RULE, enabled: false }] } }))).rejects.toThrow(/or disables it/);
 		await expect(build(T3, managedWith({ expression: undefined, expressionOmitted: true }))).rejects.toThrow(/scope of your deployment/);
 		await expect(build(T3, managedWith({ expression: 'http.request.uri.query contains "token=[redacted]"' }))).rejects.toThrow(/scope of your deployment/);
 		await expect(build(T3, { ...MANAGED_RULES, ruleCount: 41 })).rejects.toThrow(/does not list every/);
+	});
+
+	it("runs T3 for a rule that logs because of a ruleset or tag override, or a rule override that only enables it", async () => {
+		const rulesetLog = await build(T3, managedWith({ overriddenRuleIds: [], overrides: { action: "log" } }));
+		expect(JSON.parse(rulesetLog.body).action_parameters.overrides.rules).toEqual([{ id: MANAGED_RULE, enabled: true, action: "log" }]);
+		expect(rulesetLog.expectedImpact).toContain("runs the whole ruleset in log, a ruleset override) stays as it is");
+		const enabledOnly = await build(T3, managedWith({ overriddenRuleIds: [MANAGED_RULE], overrides: { action: "log", rules: [{ id: MANAGED_RULE, enabled: true }] } }));
+		expect(enabledOnly.template).toBe("T3_managed_rule_override");
+		const tag = await build(T3, managedWith({ overrides: { categories: [{ category: "php", action: "log" }] } }));
+		expect(tag.expectedImpact).not.toContain("ruleset override");
 	});
 
 	it("refuses T3 when the managed ruleset is not deployed, or a harness rule already covers it", async () => {

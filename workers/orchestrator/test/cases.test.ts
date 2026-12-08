@@ -298,7 +298,7 @@ describe("listCases", () => {
 		const { params } = await seed("collecting", { trigger: "zero_wire", ref: "zero-wire:CVE-2026-1111", zeroWire: { cveId: "CVE-2026-1111", briefingUrl: "https://radar.cloudflare.com/zero-wire/x" } });
 		const view = (await cases().getCase(params.caseId))!;
 		expect(view.workflowInstanceId).toBeNull();
-		expect(view.plan?.collectors.map((c) => c.name)).toEqual(["security-events", "traffic-baseline", "rules", "intel", "threat-events", "zero-wire", "zero-wire-rules"]);
+		expect(view.plan?.collectors.map((c) => c.name)).toEqual(["security-events", "traffic-baseline", "rules", "intel", "threat-events", "zero-wire", "zero-wire-rules", "zero-wire-rule-matches"]);
 		expect(view.plan?.collectors.find((c) => c.name === "rules")?.evidenceIds).toEqual(["ev-rules-custom", "ev-rules-ratelimit", "ev-rules-managed"]);
 		expect(view.plan?.specialists).toEqual(["traffic", "configuration", "intelligence", "exposure"]);
 		const expiry = await seed("collecting", { trigger: "expiry", ref: `expire:${crypto.randomUUID()}` });

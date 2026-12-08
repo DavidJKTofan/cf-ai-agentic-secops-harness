@@ -73,7 +73,16 @@ const SECTIONS: Section[] = [
 			{ id: "ev-intel", term: "ev-intel-ip-N · ev-intel-asn-N", body: html`<p>IP and ASN intelligence for the top clients in the security events: owning ASN, network type (ISP, hosting, organization), risk types and PTR record. ${ext(`${DOCS}/security-center/investigate/investigate-threats/`, "Investigate docs")}</p>` },
 			{ id: "ev-threat-events", term: "ev-threat-events", body: html`<p>Cloudforce One threat events dated in the window. They are global context (actors, campaigns), not events against this zone. <code>mayHaveMore</code> means the page limit was reached. ${ext(`${DOCS}/security-center/cloudforce-one/`, "Cloudforce One docs")}</p>` },
 			{ id: "ev-zero-wire", term: "ev-zero-wire", body: html`<p>The Zero Wire briefing as fetched: CVE, affected technology, assessment prompt and the WAF managed rules it names. Untrusted text.</p>` },
-			{ id: "ev-zero-wire-rules", term: "ev-zero-wire-rules", body: html`<p>The briefing's managed-rule names matched, in code, to rule IDs in the managed rulesets the zone deploys, with each rule's default action and whether the zone overrides it. Not checked when the briefing names no rule.</p>` },
+			{
+				id: "ev-zero-wire-rules",
+				term: "ev-zero-wire-rules",
+				body: html`<p>The briefing's managed-rule names matched, in code, to rule IDs in the managed rulesets the zone deploys. For each rule: the briefing's default action, the rule's own default, and <code>onZone</code>, what it actually does on this zone, worked out from your deployment's rule, tag and ruleset overrides (a ruleset-wide Log override makes every rule log). Not checked when the briefing names no rule.</p>`,
+			},
+			{
+				id: "ev-zero-wire-rule-matches",
+				term: "ev-zero-wire-rule-matches",
+				body: html`<p>How often each matched rule ID matched in the case window, and with which action, counted for that rule ID on its own. A rule missing from the zone's top rule IDs may still have matched; this says whether it did. Not checked when no rule ID was matched.</p>`,
+			},
 			{ id: "ev-impact", term: "ev-impact", body: html`<p>What a harness rule matched while it ran in Log, collected after the observation window. It decides between Block and roll back. For T3 it counts every match of the managed rule on the zone, the team's own deployment included.</p>` },
 		],
 	},

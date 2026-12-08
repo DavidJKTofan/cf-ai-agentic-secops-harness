@@ -209,16 +209,16 @@ Each template has three names:
 
 ### T3: Run one managed rule in Log, then Block
 
-- **Fits:** a rule of the Cloudflare Managed Ruleset that targets the attack (for example a CVE named in a Zero Wire briefing) does not block: its default action is Log and your deployment leaves it so, it is not enabled by default, or the events show it only logging.
+- **Fits:** a rule of the Cloudflare Managed Ruleset that targets the attack (for example a CVE named in a Zero Wire briefing) does not block on your zone: its default action is Log, your deployment runs the whole ruleset (or a tag) in Log, it is not enabled, or the events show it only logging. Code works out what the rule does on the zone from your deployment's ruleset, tag and rule overrides (`onZone` in `ev-zero-wire-rules`).
 - **Rule:** a separate execute rule, owned by the harness, that runs the Cloudflare Managed Ruleset with every rule disabled except that one, with the action Log. It runs exactly where your own deployment runs the ruleset: it copies the expression of your enabled execute rules (joined with `or` when there are several), never "all requests". Your own deployment is not touched.
 - **Log stage:** requests the managed rule matches are recorded. **Block stage:** the same rule blocks them.
 - **Refused when:**
   - the ruleset is not the Cloudflare Managed Ruleset. OWASP Core rules only add to an anomaly score, so one of them run alone never acts;
   - the ruleset is not deployed on the zone, or the evidence does not list all its rules or the scope of your deployment;
-  - your deployment already overrides that rule (disables it, or sets its action). That is your team's decision, and the case says to change it there;
+  - your deployment's rule override for that rule disables it or sets its action. That is your team's decision about that rule, and the case says to change it there. A ruleset-wide or tag override (the whole ruleset in Log, say) is not: T3 may run the rule, and its expected impact says the rest of your deployment stays as it is;
   - a harness rule already runs that managed rule.
 
-  When the managed rule already blocks, as it does for most Zero Wire briefings, the specialists report the CVE as covered and recommend nothing.
+  When the managed rule already blocks on the zone, the specialists report the CVE as covered and recommend nothing. When it only logs, the case page says so first, with how many requests it let through (`ev-zero-wire-rule-matches`), whether or not T3 is allowed.
 - **Needs:** Enterprise (the Log action on managed rules), and the Cloudflare Managed Ruleset deployed on the zone.
 - **Recommended by:** the configuration and exposure specialists.
 

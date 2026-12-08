@@ -14,3 +14,7 @@ review like any other prompt change.
 - Zero matches in a window that has not finished yet says nothing. Only a complete window
   supports absence.
 - Several client IPs from one ASN with the same JA4 is one client, not many.
+- A rule ID missing from a top-N list of rule IDs says nothing about whether it matched.
+  Only a count for that rule ID (ev-zero-wire-rule-matches, ev-impact) does.
+- A managed ruleset deployed with a ruleset-wide Log override logs every rule in it,
+  including rules Cloudflare adds later, even those that ship with Block.

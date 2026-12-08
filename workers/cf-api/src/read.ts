@@ -154,20 +154,23 @@ interface LiveManagedRuleset {
 }
 
 function managedRule(value: unknown): ManagedRuleInfo | null {
-	const rule = (typeof value === "object" && value !== null ? value : {}) as { id?: unknown; description?: unknown; categories?: unknown };
+	const rule = (typeof value === "object" && value !== null ? value : {}) as { id?: unknown; description?: unknown; categories?: unknown; action?: unknown; enabled?: unknown };
 	if (!isRuleId(rule.id)) return null;
 	const categories = Array.isArray(rule.categories) ? rule.categories.filter((c): c is string => typeof c === "string") : [];
 	return {
 		id: rule.id,
 		description: typeof rule.description === "string" ? rule.description.slice(0, 500) : "",
 		categories: categories.slice(0, 30).map((c) => c.slice(0, 100)),
+		action: typeof rule.action === "string" ? rule.action.slice(0, 40) : "",
+		enabled: rule.enabled !== false,
 	};
 }
 
 /**
  * The rules of one WAF managed ruleset, as the zone sees it. Only managed rulesets of the
- * managed rules phase are returned, and each rule keeps only its ID, description and
- * categories: enough to find a rule by name, nothing about how it detects.
+ * managed rules phase are returned, and each rule keeps only its ID, description,
+ * categories, default action and whether it is enabled by default: enough to find a rule by
+ * name and work out what it does on the zone, nothing about how it detects.
  */
 export async function managedRules(ctx: ReadContext, zoneId: string, rulesetId: string): Promise<ReadResult<ManagedRulesBody>> {
 	assertManagedZone(ctx.settings, zoneId);

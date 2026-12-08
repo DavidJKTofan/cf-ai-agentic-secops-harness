@@ -92,10 +92,130 @@ function notCheckedSteps(v: CaseView, ctx: LinkContext): Step[] {
 	];
 }
 
+/** One matched rule of ev-zero-wire-rules as the case page reads it: checked here, since evidence is data. */
+interface RuleCoverage {
+	name: string;
+	ruleId: string;
+	coverage: string;
+	deployments: Array<{ executeRuleId: string; action: string; actionDecidedBy: string; enabled: boolean; enabledDecidedBy: string }>;
+	exceptions: string[];
+	harness: { ruleId: string; action: string } | null;
+	unknownReason: string | null;
+}
+
+const str = (value: unknown): string => (typeof value === "string" ? value : "");
+const rec = (value: unknown): Record<string, unknown> => (typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {});
+const arr = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
+
+function ruleCoverage(match: unknown): RuleCoverage | null {
+	const m = rec(match);
+	const onZone = rec(m.onZone);
+	if (!str(m.ruleId) || !str(onZone.coverage)) return null;
+	const harness = rec(onZone.harness);
+	return {
+		name: str(m.name),
+		ruleId: str(m.ruleId),
+		coverage: str(onZone.coverage),
+		deployments: arr(onZone.deployments).map((d) => {
+			const r = rec(d);
+			return { executeRuleId: str(r.executeRuleId), action: str(r.action), actionDecidedBy: str(r.actionDecidedBy), enabled: r.enabled !== false, enabledDecidedBy: str(r.enabledDecidedBy) };
+		}),
+		exceptions: arr(onZone.exceptions).map(str).filter(Boolean),
+		harness: str(harness.ruleId) ? { ruleId: str(harness.ruleId), action: str(harness.action) } : null,
+		unknownReason: str(onZone.unknownReason) || null,
+	};
+}
+
+/** Which override level decided a field, in words. */
+function decidedBy(level: string, executeRuleId: string): SafeHtml {
+	const rule = html`execute rule <code>${executeRuleId}</code>`;
+	if (level === "ruleset_override") return html`a ruleset-wide override in ${rule}, which applies to every rule of the ruleset, including new ones`;
+	if (level === "rule_override") return html`a rule override in ${rule}`;
+	if (level.startsWith("tag_override:")) return html`a tag override (<code>${level.slice("tag_override:".length)}</code>) in ${rule}`;
+	return html`the rule's own default (${rule} does not override it)`;
+}
+
+/** "N requests (log: N, block: M)" from a rule's entry in ev-zero-wire-rule-matches. */
+function matchCount(entry: Record<string, unknown>): { total: number; text: SafeHtml } {
+	const total = typeof entry.totalMatches === "number" ? entry.totalMatches : 0;
+	const byAction = arr(entry.byAction)
+		.map(rec)
+		.filter((a) => str(a.value) && typeof a.count === "number")
+		.map((a) => `${str(a.value)}: ${(a.count as number).toLocaleString("en-US")}`);
+	return { total, text: html`${total.toLocaleString("en-US")} request(s)${byAction.length > 0 ? ` (${byAction.join(", ")})` : ""}` };
+}
+
+/**
+ * What each managed rule matched to the briefing's CVE does on this zone, and whether it
+ * matched: from ev-zero-wire-rules (onZone, worked out by code from the team's overrides)
+ * and ev-zero-wire-rule-matches. A rule that only logs, or is disabled, is a coverage gap;
+ * if it matched requests, they reached the origin, and the step says how to block them.
+ */
+function coverageSteps(v: CaseView): Step[] {
+	if (v.trigger !== "zero_wire" || !v.zeroWire) return [];
+	const rules = v.evidence.find((e) => e.id === "ev-zero-wire-rules");
+	if (!rules || rules.status === "not_checked") return [];
+	const matchesItem = v.evidence.find((e) => e.id === "ev-zero-wire-rule-matches");
+	const counted = matchesItem && matchesItem.status !== "not_checked" ? arr(matchesItem.summary.rules).map(rec) : null;
+	const complete = matchesItem?.summary.windowComplete === true;
+	const cve = v.zeroWire.cveId;
+	const seen = new Set<string>();
+	const steps: Step[] = [];
+	for (const c of arr(rules.summary.matches).map(ruleCoverage)) {
+		if (!c || seen.has(c.ruleId)) continue;
+		seen.add(c.ruleId);
+		const label = html`Managed rule <strong>${c.name || c.ruleId}</strong> (<code>${c.ruleId}</code>)`;
+		const entry = counted?.find((r) => r.ruleId === c.ruleId);
+		const count = entry ? matchCount(entry) : null;
+		const matched = count
+			? count.total > 0
+				? html`It matched ${count.text} in the case window.`
+				: complete
+					? html`No request matched it in the case window.`
+					: html`No request matched it so far; the window has not ended.`
+			: html`Its matches were not counted.`;
+		const harness = c.harness ? html` A harness rule (<code>${c.harness.ruleId}</code>) already runs it in ${c.harness.action}.` : "";
+		const exceptions =
+			c.exceptions.length > 0 ? html` Exceptions may skip it where their expressions match: ${and(c.exceptions.map((id) => html`<code>${id}</code>`))}.` : "";
+
+		if (c.coverage === "logs_only" || c.coverage === "disabled") {
+			const d = c.deployments[0];
+			const level = d ? (c.coverage === "disabled" ? d.enabledDecidedBy : d.actionDecidedBy) : "";
+			const why = d ? html` (decided by ${decidedBy(level, d.executeRuleId)})` : "";
+			const state = c.coverage === "disabled" ? html`is <strong>disabled</strong> on this zone` : html`only <strong>logs</strong> on this zone`;
+			const teamDecision = level === "rule_override";
+			const fix = teamDecision
+				? html`Your team set this in a rule override, so the harness will not change it: if blocking is right, change that override in ${ext(dashZone("security/settings"), "Security settings")}.`
+				: html`To block it, add a rule override setting it to Block in your Cloudflare Managed Ruleset deployment (${ext(dashZone("security/settings"), "Security settings")}), or let the harness propose <strong>${TEMPLATE_LABELS.T3_managed_rule_override}</strong> for this one rule.`;
+			const hits = (count?.total ?? 0) > 0;
+			steps.push({
+				text: hits
+					? html`<strong>Coverage gap:</strong> ${label} covers ${cve} but ${state}${why}. ${matched} Those requests reached your origin. Review them in ${ext(dashZone("security/analytics"), "Security Analytics")} (filter by rule ID <code>${c.ruleId}</code>), then block the rule. ${fix}${harness}${exceptions}`
+					: html`<strong>Coverage gap:</strong> ${label} covers ${cve} but ${state}${why}. ${matched} Consider blocking it before exploitation starts. ${fix}${harness}${exceptions}`,
+				why: "A managed rule that only logs records matching requests and lets them through to the origin.",
+			});
+		} else if (c.coverage === "blocks") {
+			steps.push({ text: html`${label} covers ${cve} and blocks on this zone. ${matched}${harness}${exceptions}` });
+		} else if (c.coverage === "mixed") {
+			steps.push({
+				text: html`${label} covers ${cve} but acts differently across your deployments: ${and(c.deployments.map((d) => html`<code>${d.executeRuleId}</code> ${d.enabled ? d.action : "disabled"}`))}. Check where each one runs in ${ext(dashZone("security/settings"), "Security settings")}. ${matched}${harness}${exceptions}`,
+			});
+		} else if (c.coverage === "not_deployed") {
+			steps.push({ text: html`${label} covers ${cve}, but no enabled execute rule on this zone runs its ruleset. Deploy it in ${ext(dashZone("security/settings"), "Security settings")}.${harness}` });
+		} else {
+			steps.push({
+				text: html`Check by hand what ${label} does on this zone in ${ext(dashZone("security/settings"), "Security settings")}: ${c.unknownReason ?? "the evidence does not say"}. ${matched}${harness}${exceptions}`,
+			});
+		}
+	}
+	return steps;
+}
+
 function zeroWireSteps(v: CaseView): Step[] {
 	if (v.trigger !== "zero_wire" || !v.zeroWire) return [];
 	const briefing = briefingLink(v);
 	const steps: Step[] = [
+		...coverageSteps(v),
 		{
 			text: html`Confirm whether this zone's origin runs the technology named in the ${briefing ? html`briefing (${briefing})` : "briefing"} for <strong>${v.zeroWire.cveId}</strong>, and patch or mitigate it there.`,
 			why: "The harness sees traffic and WAF configuration, not your origin's software versions.",
@@ -241,14 +361,15 @@ export function outcomeSummary(v: CaseView, ctx: LinkContext, viewer: Viewer): O
 				tone: o.tone,
 				title: "Report only: nothing was changed",
 				headline: html`${found} Proposals are disabled on this deployment, so the harness reports and stops.`,
+				// The briefing's own steps (coverage first) come before generic advice for the classification.
 				steps: tail([
+					...zeroWireSteps(v),
 					f?.classification === "insufficient_evidence"
 						? {
 								text: html`Read this as <strong>no confirmed attack</strong>, not as "safe": the specialists found facts but could not tie them to an attack pattern.`,
 								why: "Review the claims below; the traffic facts are still useful context.",
 							}
 						: hint,
-					...zeroWireSteps(v),
 					...common,
 					recommended
 						? {
@@ -274,8 +395,8 @@ export function outcomeSummary(v: CaseView, ctx: LinkContext, viewer: Viewer): O
 				title: "No change proposed",
 				headline: html`${found} ${reason}`,
 				steps: tail([
-					hint,
 					...zeroWireSteps(v),
+					hint,
 					...common,
 					/ALLOWED_TEMPLATES/.test(reason) ? { text: html`To let the harness propose this kind of rule, add the template to <code>SECOPS_ALLOWED_TEMPLATES</code> and redeploy.` } : null,
 					securityAnalytics(),

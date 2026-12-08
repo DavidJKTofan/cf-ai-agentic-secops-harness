@@ -4,8 +4,10 @@
 //   score, so one of them run alone would never act.
 // - Exactly where the team's own deployment runs the ruleset: the execute rule copies the
 //   expression of every enabled execute rule that deploys it, never "true".
-// - Never over a decision the team made: if their deployment overrides the rule (disables
-//   it, or sets its action), T3 refuses and says to change it there.
+// - Never over a decision the team made about this rule: if their deployment's rule override
+//   disables it or sets its action, T3 refuses and says to change it there. A ruleset or tag
+//   override (the whole ruleset in Log, say) is not a decision about this rule, so T3 may
+//   run it, and its expected impact says the rest of the deployment stays as it is.
 // - Never twice: no harness rule may already cover the rule.
 import { HEX32 } from "@secops/shared";
 import { CLOUDFLARE_MANAGED_RULESET_ID } from "../../catalog.ts";
@@ -39,12 +41,20 @@ export const t3: TemplateRenderer = {
 		}
 		const deployments = listed.filter((r) => !r.harness && r.executes === managedRulesetId && r.enabled);
 		if (deployments.length === 0) throw new TemplateError(`managed ruleset ${managedRulesetId} is not deployed on this zone`);
-		const overriding = deployments.find((r) => r.overriddenRuleIds?.includes(ruleId));
+		// A rule override that sets the action or disables the rule is the team's decision about
+		// this rule. One that only enables it, and ruleset or tag overrides, are not.
+		const overriding = deployments.find((r) => {
+			if (!r.overriddenRuleIds?.includes(ruleId)) return false;
+			// Evidence without the override's fields: assume the team decided.
+			if (!r.overrides?.rules) return true;
+			return r.overrides.rules.some((o) => o.id === ruleId && (o.action !== undefined || o.enabled === false));
+		});
 		if (overriding) {
 			throw new TemplateError(
-				`your own deployment (rule ${overriding.id}) already overrides managed rule ${ruleId}; that is a decision your team made, so change it there`,
+				`your own deployment (rule ${overriding.id}) already sets the action of managed rule ${ruleId} or disables it; that is a decision your team made, so change it there`,
 			);
 		}
+		const rulesetWide = deployments.filter((d) => d.overrides?.action).map((d) => `rule ${d.id} runs the whole ruleset in ${d.overrides!.action}`);
 		const scopes: string[] = [];
 		for (const d of deployments) {
 			if (d.expressionOmitted || typeof d.expression !== "string" || d.expression.trim() === "" || d.expression.includes("[redacted")) {
@@ -69,7 +79,14 @@ export const t3: TemplateRenderer = {
 					overrides: { enabled: false, rules: [{ id: ruleId, enabled: true, action: "log" }] },
 				},
 			},
-			expectedImpact: `Log only: runs managed rule ${ruleId} where your own deployment runs the ruleset (${expression === "true" ? "all requests" : "same expression"}) and records matches; nothing else in the managed ruleset changes.`,
+			expectedImpact: [
+				`Log only: runs managed rule ${ruleId} where your own deployment runs the ruleset (${expression === "true" ? "all requests" : "same expression"}) and records matches; nothing else in the managed ruleset changes.`,
+				rulesetWide.length > 0
+					? `Your own deployment (${rulesetWide.join("; ")}, a ruleset override) stays as it is: once promoted, only this rule blocks.`
+					: "",
+			]
+				.filter(Boolean)
+				.join(" "),
 		};
 	},
 	promote(body) {
@@ -80,5 +97,6 @@ export const t3: TemplateRenderer = {
 			action_parameters: { ...b.action_parameters, overrides: { ...b.action_parameters.overrides, rules: [{ ...rule!, action: "block" }] } },
 		};
 	},
-	promotedImpact: () => "Blocks requests that match the managed rule, where your own deployment runs the ruleset.",
+	promotedImpact: () =>
+		"Blocks requests that match the managed rule, where your own deployment runs the ruleset. The rest of the managed ruleset stays as your own deployment sets it.",
 };

@@ -12,6 +12,11 @@ export const RULES_IDS: Record<RulesetPhase, string> = {
 
 const NO_ENTRYPOINT = "no entry point ruleset exists for this phase";
 
+interface LiveOverride {
+	action?: string;
+	enabled?: boolean;
+}
+
 interface LiveRule {
 	id?: string;
 	ref?: string;
@@ -19,7 +24,35 @@ interface LiveRule {
 	action?: string;
 	enabled?: boolean;
 	expression?: string;
-	action_parameters?: { id?: string; overrides?: { rules?: Array<{ id?: string; action?: string; enabled?: boolean }> }; rules?: Record<string, string[]> };
+	action_parameters?: {
+		id?: string;
+		overrides?: LiveOverride & {
+			categories?: Array<LiveOverride & { category?: string }>;
+			rules?: Array<LiveOverride & { id?: string }>;
+		};
+		/** Skip rules: the managed rules they skip, by ruleset ID. */
+		rules?: Record<string, string[]>;
+		/** Skip rules: the managed rulesets they skip. */
+		rulesets?: string[];
+		/** Skip rules: "current" skips the remaining rules of the phase. */
+		ruleset?: string;
+	};
+}
+
+/** One override level as the summary keeps it: only the fields the team set. */
+export interface OverrideFields {
+	action?: string;
+	enabled?: boolean;
+}
+
+/**
+ * An execute rule's overrides, at every level, in the API's order. Rule overrides win over
+ * tag (category) overrides, which win over the ruleset override; among tags, the last one
+ * that matches wins (https://developers.cloudflare.com/ruleset-engine/managed-rulesets/override-managed-ruleset/).
+ */
+export interface ExecuteOverrides extends OverrideFields {
+	categories?: Array<OverrideFields & { category: string }>;
+	rules?: Array<OverrideFields & { id: string }>;
 }
 
 export interface RulesSummary {
@@ -50,13 +83,48 @@ export interface RulesSummary {
 		executes?: string;
 		/** For execute rules: rule IDs with an override. */
 		overriddenRuleIds?: string[];
+		/** For execute rules: every override level the team set (ruleset, tag, rule), so what a managed rule does on the zone can be worked out. */
+		overrides?: ExecuteOverrides;
 		/** For skip rules: the rule IDs they skip. */
 		skipsRuleIds?: string[];
+		/** For skip rules: the managed rulesets they skip. */
+		skipsRulesets?: string[];
+		/** For skip rules: they skip the remaining rules of the phase. */
+		skipsRemaining?: true;
 	}>;
 }
 
 /** Longest execute-rule expression kept in the summary; longer ones are marked omitted, never cut. */
 export const EXECUTE_EXPRESSION_MAX = 1024;
+
+/** The action and enabled fields of one override, when they are set. */
+function overrideFields(o: LiveOverride | undefined): OverrideFields {
+	return {
+		...(typeof o?.action === "string" && o.action ? { action: o.action.slice(0, 40) } : {}),
+		...(typeof o?.enabled === "boolean" ? { enabled: o.enabled } : {}),
+	};
+}
+
+/** An execute rule's overrides, compact: levels and fields the team did not set are left out. */
+export function compactOverrides(overrides: NonNullable<LiveRule["action_parameters"]>["overrides"]): ExecuteOverrides | undefined {
+	if (!overrides) return undefined;
+	const categories = (overrides.categories ?? [])
+		.filter((c) => typeof c?.category === "string" && c.category !== "")
+		.map((c) => ({ category: String(c.category).slice(0, 100), ...overrideFields(c) }));
+	const rules = (overrides.rules ?? []).map((r) => ({ id: String(r?.id ?? ""), ...overrideFields(r) }));
+	const result: ExecuteOverrides = {
+		...overrideFields(overrides),
+		...(categories.length > 0 ? { categories } : {}),
+		...(rules.length > 0 ? { rules } : {}),
+	};
+	return Object.keys(result).length > 0 ? result : undefined;
+}
+
+/** An execute rule's ruleset, its rule-level override IDs (kept for T3) and every override level. */
+function executeFields(rulesetId: string, live: NonNullable<LiveRule["action_parameters"]>["overrides"]) {
+	const overrides = compactOverrides(live);
+	return { executes: rulesetId, overriddenRuleIds: (live?.rules ?? []).map((o) => String(o.id ?? "")), ...(overrides ? { overrides } : {}) };
+}
 
 const isHarnessRule = (r: LiveRule) => (r.description ?? "").startsWith(HARNESS_PREFIX) && (r.ref ?? "").startsWith("secops-");
 
@@ -87,8 +155,10 @@ export function summarizeRuleset(phase: RulesetPhase, ruleset: { id?: string; ve
 					? { expression: r.expression }
 					: { expressionOmitted: true as const }
 				: {}),
-			...(r.action === "execute" && ap?.id ? { executes: ap.id, overriddenRuleIds: (ap.overrides?.rules ?? []).map((o) => String(o.id ?? "")) } : {}),
+			...(r.action === "execute" && ap?.id ? executeFields(ap.id, ap.overrides) : {}),
 			...(r.action === "skip" && ap?.rules ? { skipsRuleIds: Object.values(ap.rules).flat().map(String) } : {}),
+			...(r.action === "skip" && Array.isArray(ap?.rulesets) ? { skipsRulesets: ap.rulesets.map(String) } : {}),
+			...(r.action === "skip" && ap?.ruleset === "current" ? { skipsRemaining: true as const } : {}),
 		};
 	});
 	const summary = (rules: SummaryRule[]): RulesSummary => ({

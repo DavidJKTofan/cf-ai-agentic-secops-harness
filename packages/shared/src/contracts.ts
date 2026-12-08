@@ -133,12 +133,19 @@ export interface ManagedRuleInfo {
 	description: string;
 	/** Tags such as "php" or "cve-2026-129289". */
 	categories: string[];
+	/**
+	 * The issuer's default action, for example "block" or "log"; "" when the API gave none.
+	 * Not what the zone runs: the zone's execute rules may override it.
+	 */
+	action: string;
+	/** Whether the issuer enables the rule by default. Overrides may change it too. */
+	enabled: boolean;
 }
 
 /**
  * managedRules: the rules of one WAF managed ruleset as the zone sees it, from
- * GET /zones/{zone_id}/rulesets/{ruleset_id}. Each rule carries only its ID, description
- * and categories.
+ * GET /zones/{zone_id}/rulesets/{ruleset_id}. Each rule carries only its ID, description,
+ * categories, default action and whether it is enabled by default.
  */
 export interface ManagedRulesBody {
 	rulesetId: string;

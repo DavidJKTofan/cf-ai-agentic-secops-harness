@@ -1,6 +1,7 @@
 // Collector registry. Adding a source is one file and one line here. Order matters:
 // intel enriches the clients found by security-events, and zero-wire-rules matches the
-// briefing's rule names against the managed rulesets that rules found deployed.
+// briefing's rule names against the managed rulesets that rules found deployed, and
+// zero-wire-rule-matches counts the matches of the rule IDs zero-wire-rules found.
 import { errorMessage, isRetryableBrokerError } from "@secops/shared";
 import type { EvidenceDraft } from "../evidence-store.ts";
 import { notChecked, type CollectContext, type Collector } from "./common.ts";
@@ -9,12 +10,13 @@ import { rules } from "./rules.ts";
 import { securityEvents } from "./security-events.ts";
 import { threatEvents } from "./threat-events.ts";
 import { trafficBaseline } from "./traffic-baseline.ts";
+import { zeroWireRuleMatches } from "./zero-wire-rule-matches.ts";
 import { zeroWireRules } from "./zero-wire-rules.ts";
 import { zeroWire } from "./zero-wire.ts";
 
 export type { CollectContext, Collector } from "./common.ts";
 
-export const COLLECTORS: readonly Collector[] = [securityEvents, trafficBaseline, rules, intel, threatEvents, zeroWire, zeroWireRules];
+export const COLLECTORS: readonly Collector[] = [securityEvents, trafficBaseline, rules, intel, threatEvents, zeroWire, zeroWireRules, zeroWireRuleMatches];
 
 export function collectorsFor(params: CollectContext["params"]): Collector[] {
 	return COLLECTORS.filter((c) => c.appliesTo(params));
