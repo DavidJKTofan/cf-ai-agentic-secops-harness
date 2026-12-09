@@ -18,3 +18,6 @@ review like any other prompt change.
   Only a count for that rule ID (ev-zero-wire-rule-matches, ev-impact) does.
 - A managed ruleset deployed with a ruleset-wide Log override logs every rule in it,
   including rules Cloudflare adds later, even those that ship with Block.
+- Events with action `skip` come from the zone's own rules letting traffic through, and are
+  the team's allowlist. Case 0cadc68e: 17,181 skipped events on one host, path and JA4 were
+  called scanning and given a T1. Validation now drops T1/T2 on mostly skipped traffic.

@@ -306,7 +306,9 @@ export function outcomeSummary(v: CaseView, ctx: LinkContext, viewer: Viewer): O
 				v.trigger === "expiry"
 					? html`An expired harness rule waits for approval to be disabled.`
 					: html`${p ? html`A <strong>${TEMPLATE_LABELS[p.template]}</strong> rule` : "A rule"} passed its dry run and waits for approval to deploy in <strong>Log</strong> (it logs, it does not block).`,
+			// A Zero Wire case's coverage comes first: it may matter more than the proposal waiting here.
 			steps: tail([
+				...coverageSteps(v),
 				{ text: html`Read the claims below and open the evidence each one cites.` },
 				{ text: html`Check the <a href="#proposals">exact request body and its diff</a>: that is what the broker will send, byte for byte.` },
 				viewer.canDecide
@@ -324,7 +326,7 @@ export function outcomeSummary(v: CaseView, ctx: LinkContext, viewer: Viewer): O
 			tone: "info",
 			title: "Rule deployed in Log: observing",
 			headline: html`The rule logs matching requests without blocking them. After the observation window the harness collects what it matched and asks whether to promote it to Block or roll it back.`,
-			steps: tail([{ text: html`Watch the rule's matches in ${ext(dashZone("security/analytics"), "Security Analytics")}; nothing else is needed now.` }, wf]),
+			steps: tail([...coverageSteps(v), { text: html`Watch the rule's matches in ${ext(dashZone("security/analytics"), "Security Analytics")}; nothing else is needed now.` }, wf]),
 		};
 	}
 	if (v.status === "awaiting_next_stage") {
@@ -334,6 +336,7 @@ export function outcomeSummary(v: CaseView, ctx: LinkContext, viewer: Viewer): O
 			title: "Decide: promote to Block or roll back",
 			headline: html`The Log rule was observed. Promote it if it matched only attack traffic; roll it back if it would block legitimate users.`,
 			steps: tail([
+				...coverageSteps(v),
 				impact
 					? { text: html`Review what the rule matched in <a href="${path("cases", v.id, "evidence", impact.packageVersion, impact.id)}"><code>ev-impact</code></a>.` }
 					: { text: html`Review the rule's matches in ${ext(dashZone("security/analytics"), "Security Analytics")}.` },

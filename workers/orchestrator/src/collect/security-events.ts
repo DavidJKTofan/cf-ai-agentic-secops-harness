@@ -1,7 +1,8 @@
 // Mitigated and logged security events in the case window: the true total, and the top
 // values of each dimension (action, rule, client, ASN, JA4, host and path) on its own.
-// A second item holds the top combinations (host, path and JA4; host, path, rule and
-// action): template parameters must occur together in one of its rows.
+// A second item holds the top combinations (host, path, JA4 and action; host, path, rule
+// and action): template parameters must occur together in one of its rows, and the action
+// shows whether the zone's own rules skip that traffic.
 import type { SecurityEventDimension, SecurityEventsBody } from "@secops/shared";
 import { asGroupRows, fromRead, isWindowComplete, topBy, type Collector, type GroupRow } from "./common.ts";
 

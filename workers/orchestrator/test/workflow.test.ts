@@ -258,6 +258,34 @@ describe("SecOpsCase Workflow", () => {
 		expect((await cases().getCase(caseId))!.proposals).toEqual([]);
 	});
 
+	it("never proposes a control for traffic the zone's own rules skip: the T1 is dropped, with the reason on the case", async () => {
+		const zoneId = newZone();
+		// Like case 0cadc68e: one JA4 on one host and path, every event a skip by the team's custom rules.
+		const skipped = attackEvents().map((r, i) => ({
+			...r,
+			dimensions: { ...r.dimensions, action: "skip", ruleId: i === 1 ? "7f763196" + "0".repeat(24) : "fdc9bb77" + "0".repeat(24) },
+		}));
+		await fakeBroker().__configure(zoneId, { events: skipped });
+		await using wf = await investigate(async (m) => {
+			await m.mockStepResult({ name: "settings" }, PROPOSALS_ON());
+			await m.mockStepResult({ name: "model traffic" }, modelResult(t1Output()));
+			await m.mockStepResult({ name: "model configuration" }, modelResult(output()));
+			await m.mockStepResult({ name: "model intelligence" }, modelResult(output()));
+		});
+		const { caseId } = await cases().openCase(openInput(zoneId));
+		const result = await finish(wf);
+		expect(result.outcome).toBe("no_action");
+		expect(result.reason).toMatch(/T1_ratelimit_fingerprint_path, dropped by validation: .*the zone's own rules let through: 1150 of 1150 events \(100%\)/);
+		const view = (await cases().getCase(caseId))!;
+		const traffic = view.analyses.find((a) => a.specialist === "traffic")!;
+		expect(traffic.promptVersion).toBe("traffic-v4");
+		expect(traffic.recommendedTemplate).toBeNull();
+		expect(traffic.dropped.at(-1)?.reason).toMatch(/have action skip by rules fdc9bb77.*, 7f763196.*\. That traffic is the team's allowlist, not an attack$/);
+		expect(view.finding?.template ?? null).toBeNull();
+		expect(view.proposals).toEqual([]);
+		expect(await writes(zoneId)).toEqual([]);
+	});
+
 	it("does not filter templates when the zone's plan cannot be read", async () => {
 		const zoneId = newZone();
 		await fakeBroker().__configure(zoneId, { events: attackEvents(), plan: "unavailable" });

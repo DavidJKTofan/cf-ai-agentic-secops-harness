@@ -5,7 +5,7 @@ import { noCandidateReason, synthesize } from "../src/analyze/synthesis.ts";
 import { traffic } from "../src/analyze/specialists/traffic.ts";
 import { configuration } from "../src/analyze/specialists/configuration.ts";
 import { exposure } from "../src/analyze/specialists/exposure.ts";
-import { validateOutput, type ManifestEntry } from "../src/validate.ts";
+import { allowlistedTraffic, validateOutput, type ManifestEntry } from "../src/validate.ts";
 import { CLOUDFLARE_MANAGED_RULESET, HOST, JA4, MANAGED_RULE, PATH, output } from "./helpers.ts";
 
 const OTHER_JA4 = "t13d1517h2_8daaf6152771_b0da82dd1658";
@@ -20,8 +20,8 @@ const ITEMS: ManifestEntry[] = [
 		status: "match",
 		summary: {
 			hostPathJa4: [
-				{ host: HOST, path: PATH, ja4: JA4, count: 880, share: 0.73 },
-				{ host: HOST, path: "/search", ja4: OTHER_JA4, count: 40, share: 0.03 },
+				{ host: HOST, path: PATH, ja4: JA4, action: "log", count: 880, share: 0.73 },
+				{ host: HOST, path: "/search", ja4: OTHER_JA4, action: "log", count: 40, share: 0.03 },
 			],
 			hostPathRule: [{ host: HOST, path: "/upload", ruleId: MANAGED_RULE, action: "block", count: 12, share: 0.01 }],
 		},
@@ -234,6 +234,120 @@ describe("validateOutput", () => {
 			}),
 		);
 		expect(result.recommendedTemplate).toBe("T2_custom_rule_path_signal");
+	});
+});
+
+describe("traffic the zone's own rules let through", () => {
+	// The shape of case 0cadc68e: custom rules skip one host and path, and nearly every
+	// event there is a skip from one JA4.
+	const LIVE_HOST = "httpbin.automatic-demo.com";
+	const LIVE_JA4 = "t13d1311h2_a44d0ee8b3cc_485d6013ba69";
+	const SKIP_RULE_A = "fdc9bb77" + "0".repeat(24);
+	const SKIP_RULE_B = "7f763196" + "0".repeat(24);
+	const joint = (hostPathJa4: Array<Record<string, unknown>>, hostPathRule: Array<Record<string, unknown>> = []): ManifestEntry => ({
+		id: "ev-security-events-joint",
+		status: "match",
+		summary: { totalEvents: 17_300, hostPathJa4, hostPathRule },
+	});
+	const t1 = (items: ManifestEntry[], parameters = { host: LIVE_HOST, path: "/", fingerprint: LIVE_JA4 }) =>
+		validateOutput({
+			raw: output({
+				claims: [claim(["ev-security-events-joint"])],
+				classification: "automated_scanning",
+				recommended_template: "T1_ratelimit_fingerprint_path",
+				parameters,
+			}),
+			items,
+			specialist: traffic,
+			meta: META,
+		});
+
+	it("drops a T1 whose host, path and JA4 events are all skips, naming the rules", () => {
+		const items = [
+			joint(
+				[{ host: LIVE_HOST, path: "/", ja4: LIVE_JA4, action: "skip", count: 17_181, share: 0.993 }],
+				[
+					{ host: LIVE_HOST, path: "/", ruleId: SKIP_RULE_A, action: "skip", count: 9_000, share: 0.52 },
+					{ host: LIVE_HOST, path: "/", ruleId: SKIP_RULE_B, action: "skip", count: 8_181, share: 0.47 },
+				],
+			),
+		];
+		const result = t1(items);
+		expect(result.claims).toHaveLength(1);
+		expect(result.recommendedTemplate).toBeNull();
+		expect(result.parameters).toEqual({});
+		expect(result.dropped.at(-1)).toEqual({
+			claim: { recommended_template: "T1_ratelimit_fingerprint_path", parameters: { host: LIVE_HOST, path: "/", fingerprint: LIVE_JA4 } },
+			reason:
+				`T1_ratelimit_fingerprint_path targets traffic the zone's own rules let through: 17181 of 17181 events (100%) for host ${LIVE_HOST}, path /, JA4 ${LIVE_JA4} ` +
+				`have action skip by rules ${SKIP_RULE_A}, ${SKIP_RULE_B}. That traffic is the team's allowlist, not an attack`,
+		});
+	});
+
+	it("drops a T1 on mostly skipped traffic, and keeps one where skips are a minority", () => {
+		const rows = (skip: number, log: number) => [
+			{ host: LIVE_HOST, path: "/", ja4: LIVE_JA4, action: "skip", count: skip },
+			{ host: LIVE_HOST, path: "/", ja4: LIVE_JA4, action: "log", count: log },
+		];
+		expect(t1([joint(rows(600, 400))]).dropped.at(-1)?.reason).toMatch(/600 of 1000 events \(60%\) .* have action skip\./);
+		expect(t1([joint(rows(300, 700))]).recommendedTemplate).toBe("T1_ratelimit_fingerprint_path");
+	});
+
+	it("judges a T1 by its own JA4: another client's skips on the same path do not stop it", () => {
+		const items = [
+			joint([
+				{ host: LIVE_HOST, path: "/", ja4: OTHER_JA4, action: "skip", count: 5_000 },
+				{ host: LIVE_HOST, path: "/", ja4: LIVE_JA4, action: "log", count: 900 },
+			]),
+		];
+		expect(t1(items).recommendedTemplate).toBe("T1_ratelimit_fingerprint_path");
+	});
+
+	it("treats allow like skip", () => {
+		const items = [joint([{ host: LIVE_HOST, path: "/", ja4: LIVE_JA4, action: "allow", count: 50 }])];
+		expect(t1(items).dropped.at(-1)?.reason).toContain("have action allow.");
+	});
+
+	it("drops a T2 on skipped host and path even when the claim does not cite the joint item", () => {
+		const items: ManifestEntry[] = [
+			...ITEMS.filter((i) => i.id !== "ev-security-events-joint"),
+			joint(
+				[{ host: HOST, path: PATH, ja4: JA4, action: "skip", count: 800 }],
+				[
+					{ host: HOST, path: PATH, ruleId: SKIP_RULE_A, action: "skip", count: 800 },
+					{ host: HOST, path: PATH, ruleId: MANAGED_RULE, action: "block", count: 100 },
+				],
+			),
+		];
+		const result = validateOutput({
+			raw: output({
+				// ev-split shows HOST and PATH in one row, so the parameters pass on their own.
+				claims: [claim(["ev-split"])],
+				classification: "automated_scanning",
+				recommended_template: "T2_custom_rule_path_signal",
+				parameters: { host: HOST, path: PATH, signal: "bot_score_low" },
+			}),
+			items,
+			specialist: traffic,
+			meta: META,
+		});
+		expect(result.recommendedTemplate).toBeNull();
+		expect(result.dropped.at(-1)?.reason).toBe(
+			`T2_custom_rule_path_signal targets traffic the zone's own rules let through: 800 of 900 events (88.9%) for host ${HOST}, path ${PATH} ` +
+				`have action skip by rule ${SKIP_RULE_A}. That traffic is the team's allowlist, not an attack`,
+		);
+	});
+
+	it("never adds two groupings of the same events together", () => {
+		const items = [
+			joint(
+				[{ host: HOST, path: PATH, ja4: JA4, action: "skip", count: 10 }, { host: HOST, path: PATH, ja4: OTHER_JA4, action: "log", count: 30 }],
+				[{ host: HOST, path: PATH, ruleId: SKIP_RULE_A, action: "skip", count: 10 }, { host: HOST, path: PATH, ruleId: MANAGED_RULE, action: "log", count: 25 }],
+			),
+		];
+		expect(allowlistedTraffic(items, { host: HOST, path: PATH })).toEqual({ total: 40, allowlisted: 10, actions: ["skip"], ruleIds: [SKIP_RULE_A] });
+		// Rows without an action (older evidence) say nothing either way.
+		expect(allowlistedTraffic(ITEMS.filter((i) => i.id === "ev-split"), { host: HOST, path: PATH })).toBeNull();
 	});
 });
 
