@@ -14,7 +14,7 @@ const setting = (name: string, fallback: string): string => buildEnv[name]?.trim
 export default defineConfig({
 	worker: {
 		name: "secops-orchestrator",
-		compatibilityDate: "2026-11-27",
+		compatibilityDate: "2026-12-07",
 		compatibilityFlags: ["nodejs_compat"],
 		entrypoint,
 		workersDev: false,

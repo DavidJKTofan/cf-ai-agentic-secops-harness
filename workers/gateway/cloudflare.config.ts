@@ -24,7 +24,7 @@ const DEV_AUD = "secops-local-dev";
 export default defineConfig({
 	worker: {
 		name: "secops-gateway",
-		compatibilityDate: "2026-11-27",
+		compatibilityDate: "2026-12-07",
 		compatibilityFlags: ["nodejs_compat"],
 		entrypoint,
 		workersDev: false,

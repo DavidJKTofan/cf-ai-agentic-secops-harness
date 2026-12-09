@@ -13,6 +13,11 @@ name: Deploy
 
 on:
   workflow_dispatch:
+    inputs:
+      force:
+        description: "Pass --force to cf deploy: replace an active gradual deployment with this version at 100%, and upload even if the Worker was changed outside this repository"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -39,7 +44,7 @@ jobs:
       - run: npm test
       # The token and the SECOPS_* settings reach only this step: not npm ci's install
       # scripts, and not the tests, which use their own test bindings.
-      - run: npm run deploy
+      - run: npm run deploy -- ${{ inputs.force && '--force' || '' }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

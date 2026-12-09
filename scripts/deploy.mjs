@@ -5,8 +5,12 @@
 //                           R2 bucket on the first deploy)
 //   3. secops-gateway       binds to the orchestrator
 //
-//   npm run deploy           deploy all three (needs `npx cf auth login` or CLOUDFLARE_API_TOKEN)
-//   npm run deploy:dry-run   build and check each Worker; uploads nothing, needs no credentials
+//   npm run deploy             deploy all three (needs `npx cf auth login` or CLOUDFLARE_API_TOKEN)
+//   npm run deploy:dry-run     build and check each Worker; uploads nothing, needs no credentials
+//   npm run deploy -- --force  pass --force to each `cf deploy`: replace an active gradual
+//                              (traffic-split) deployment with this version at 100%, and
+//                              upload from CI even when the remote Worker changed outside
+//                              this repository. Without it, `cf deploy` stops and asks.
 //
 // Account-specific settings come from SECOPS_* environment variables at build time; see
 // the README. Secrets are never read here. `cf deploy` refuses to create a Worker whose
@@ -21,6 +25,7 @@ import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const dryRun = process.argv.includes("--dry-run");
+const force = process.argv.includes("--force");
 
 if (process.env.SECOPS_DEV_ACCESS_EMAIL) {
 	console.error("SECOPS_DEV_ACCESS_EMAIL is set. It simulates Access for local development only; unset it before deploying.");
@@ -50,7 +55,7 @@ function run(command, args, dir) {
 	execFileSync(command, args, { cwd, stdio: "inherit" });
 }
 
-const deploy = ["cf", "deploy", ...(dryRun ? ["--dry-run"] : [])];
+const deploy = ["cf", "deploy", ...(dryRun ? ["--dry-run"] : []), ...(force ? ["--force"] : [])];
 
 /** `cf deploy`, with `--secrets-file` when the named variable points at one (not in a dry run). */
 function deployArgs(variable) {

@@ -149,6 +149,8 @@ Open a Zero Wire case from the UI to follow one end to end. Without tokens and m
 
    Later deploys need only `npm run deploy`: each Worker keeps its secrets. To change one, run for example `npx cf workers secrets update CF_READ_TOKEN --worker secops-cf-api`, which prompts for the value.
 
+   If a Worker has a [gradual deployment](https://developers.cloudflare.com/workers/versions-and-deployments/gradual-deployments/) running, or was changed outside this repository, `cf deploy` stops and asks before it replaces it with the new version at 100%. To replace it without asking, as CI must, run `npm run deploy -- --force`; in GitHub, tick **force** when you start the Deploy workflow.
+
    **Upgrading a deployment from before notifications?** The gateway now declares the `NOTIFY_WEBHOOK_URL` secret. Set it once before you deploy, to a URL or to an empty value: `npx cf workers secrets update NOTIFY_WEBHOOK_URL --worker secops-gateway`.
 
 6. Create an [AI Gateway](https://developers.cloudflare.com/ai-gateway/) named `secops` (or set `SECOPS_AI_GATEWAY_ID`) for logging, rate limiting and caching of model calls.
@@ -369,13 +371,12 @@ These depend on a real account and were not exercised by the offline tests. The 
 - Where each Notifications alert type puts the zone in `data`. The gateway reads `zone_tag` or `zone_id` and falls back to `?zone=` on the webhook URL.
 - The zone plan comes from `plan.legacy_id` in `GET /zones/{zone_id}`, which the API marks as deprecated. If it disappears, the plan reads as unknown and no template is skipped; the dry run still refuses Log on other plans.
 - The Deploy button with this three-Worker `cf` project.
-- `cf` is a release candidate (`1.0.0-rc.7`); commands and configuration may still change.
 
 ## Operate
 
 - Follow one case across all three Workers in [Workers Logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/) by filtering on `caseId`. Each Workflow step's output is in the dashboard's Workflows view; every case page links to its instance.
 - The UI runs no JavaScript. The case list is searchable and filterable through its query string (bookmark a view such as `/cases?status=awaiting_decision`). A case page reloads itself every few seconds while the Workflow collects or analyzes, or applies a decision just recorded, and never while it waits for one. `/glossary` defines every evidence ID and status.
-- Ship each Worker on its own with [gradual deployments](https://developers.cloudflare.com/workers/versions-and-deployments/gradual-deployments/).
+- Ship each Worker on its own with [gradual deployments](https://developers.cloudflare.com/workers/versions-and-deployments/gradual-deployments/). A later `npm run deploy` stops at a Worker that is mid-rollout rather than override the split; finish or roll back the rollout first, or pass `--force` to replace it.
 - Rotate the API tokens and `APPROVAL_KEY` before they expire, and review token permissions whenever the scope changes.
 - Whoever can deploy the broker controls what it does: deploy through reviewed CI with a token scoped to these Workers.
 - Watch `secops-notifications-dlq` in the dashboard's Queues view: messages there are notifications nobody received.

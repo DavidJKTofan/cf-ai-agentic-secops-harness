@@ -18,7 +18,7 @@ export default defineConfig({
 						name: "secops-orchestrator",
 						modules: true,
 						scriptPath: "./test/fake-orchestrator.js",
-						compatibilityDate: "2026-11-27",
+						compatibilityDate: "2026-12-07",
 						compatibilityFlags: ["nodejs_compat"],
 					},
 				],
