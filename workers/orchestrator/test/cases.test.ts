@@ -3,7 +3,7 @@
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { CASES_METHODS, HARNESS_PREFIX, type CaseParams, type CaseStatus, type Proposal } from "@secops/shared";
-import { closeCase, expiredRules, getCaseRow, insertApproval, insertCase, insertProposal, saveFinding, setApplied, setDryRun, setResolved, setStatus } from "../src/cases.ts";
+import { closeCase, expiredRules, getCaseRow, insertApproval, insertCase, insertProposal, saveFinding, setApplied, setDryRun, setResolved, setStatus, WORKFLOW_NOT_STARTED } from "../src/cases.ts";
 import { storeItem } from "../src/evidence-store.ts";
 import { parseOpenCase } from "../src/case-input.ts";
 import { cases, newZone, openInput, TEST_APPROVAL_KEY } from "./helpers.ts";
@@ -297,7 +297,7 @@ describe("listCases", () => {
 	it("returns the plan the Workflow runs, so the gateway can show progress", async () => {
 		const { params } = await seed("collecting", { trigger: "zero_wire", ref: "zero-wire:CVE-2026-1111", zeroWire: { cveId: "CVE-2026-1111", briefingUrl: "https://radar.cloudflare.com/zero-wire/x" } });
 		const view = (await cases().getCase(params.caseId))!;
-		expect(view.workflowInstanceId).toBeNull();
+		expect(view.workflowInstanceId).toBe(params.caseId); // no ID recorded: the case ID is the instance ID
 		expect(view.plan?.collectors.map((c) => c.name)).toEqual(["security-events", "traffic-baseline", "rules", "intel", "threat-events", "zero-wire", "zero-wire-rules", "zero-wire-rule-matches"]);
 		expect(view.plan?.collectors.find((c) => c.name === "rules")?.evidenceIds).toEqual(["ev-rules-custom", "ev-rules-ratelimit", "ev-rules-managed"]);
 		expect(view.plan?.specialists).toEqual(["traffic", "configuration", "intelligence", "exposure"]);
@@ -331,6 +331,18 @@ describe("open alert cases per zone", () => {
 			const params: CaseParams = { ...openInput(zoneId, { trigger: "zero_wire" }), caseId: crypto.randomUUID(), ref: `zw:${i}` };
 			expect(await insertCase(env.DB, params, Date.now())).toBe(true);
 		}
+	});
+});
+
+describe("workflow instance link", () => {
+	it("falls back to the case ID when the instance ID was not recorded, but not for a case whose Workflow never started", async () => {
+		const { params } = await seed("collecting");
+		await env.DB.prepare(`UPDATE cases SET workflow_instance_id = NULL WHERE id = ?`).bind(params.caseId).run();
+		expect((await cases().getCase(params.caseId))!.workflowInstanceId).toBe(params.caseId);
+
+		const { params: failed } = await seed("open");
+		await closeCase(env.DB, failed.caseId, "error", `${WORKFLOW_NOT_STARTED}: quota exceeded`, Date.now());
+		expect((await cases().getCase(failed.caseId))!.workflowInstanceId).toBeNull();
 	});
 });
 

@@ -204,9 +204,9 @@ async function fetchKeys(host: string, now: number): Promise<KeySet> {
 	} catch {
 		throw new Error("certs endpoint did not return JSON");
 	}
-	if (!isObject(body)) throw new Error("certs endpoint did not return a JSON object");
+	if (!isObject(body) || !Array.isArray(body.keys)) throw new Error("certs endpoint did not return a keys array");
 	const keys = new Map<string, CryptoKey>();
-	for (const jwk of (body.keys ?? []).slice(0, 10)) {
+	for (const jwk of body.keys.slice(0, 10)) {
 		if (typeof jwk.kid !== "string" || jwk.kty !== "RSA" || typeof jwk.n !== "string" || typeof jwk.e !== "string") continue;
 		if (jwk.alg !== undefined && jwk.alg !== "RS256") continue;
 		const key = await crypto.subtle.importKey(

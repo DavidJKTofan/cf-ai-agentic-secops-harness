@@ -422,10 +422,10 @@ The audit trail lives in D1, and the evidence each decision was based on in R2. 
   npx cf d1 time-travel restore <database-id> --timestamp=2026-12-01T08:00:00Z
   ```
 
-- **D1, longer than 30 days.** Export to a SQL file. `cf` has no D1 export yet, so use Wrangler, which signs in separately (`npx wrangler login`, or a `CLOUDFLARE_API_TOKEN` with D1 Edit). An export blocks every other query on the database until it finishes, so run it off-peak. The file holds approvers' emails and the full audit trail: store it like the database.
+- **D1, longer than 30 days.** Export to a SQL file. `cf` has no D1 export yet, so use Wrangler, which signs in separately (`npx wrangler login`, or a `CLOUDFLARE_API_TOKEN` with D1 Edit) and needs the account ID when it can see more than one account. An export blocks every other query on the database until it finishes, so run it off-peak. The file holds approvers' emails and the full audit trail: store it like the database.
 
   ```bash
-  npx wrangler d1 export secops --remote --output=secops-$(date +%F).sql
+  CLOUDFLARE_ACCOUNT_ID=<account ID> npx wrangler d1 export secops --remote --output=secops-$(date +%F).sql
   ```
 
 - **R2.** Evidence objects are written once under `cases/<caseId>/` and never changed, and each case's sealed manifest records their SHA-256, so a copy can be checked against it. To keep a copy outside the bucket, copy `cases/` with any tool that speaks R2's [S3-compatible API](https://developers.cloudflare.com/r2/api/s3/api/), using a read-only R2 token.
