@@ -126,38 +126,41 @@ export class SecOpsCase extends WorkflowEntrypoint<Env, CaseParams> {
 		});
 		const event: NotificationEvent | null = options.rehearsal ? "rehearsed" : FAILED_OUTCOMES.has(outcome) ? "case_failed" : null;
 		if (event) {
-			await this.notify(step, `notify ${name}`, {
+			await this.notify(step, `notify ${name}`, () => ({
 				event,
 				caseId,
 				...(this.caseParams ? { zoneId: this.caseParams.zoneId, trigger: this.caseParams.trigger } : {}),
 				outcome,
 				// A rehearsal's reason names the approver; a notification never carries an email.
 				...(event === "case_failed" ? { reason: reason.slice(0, MAX_REASON) } : {}),
-			});
+			}));
 		}
 		return { caseId, outcome, reason };
 	}
 
 	/** Tells approvers that a decision is waiting, and until when. */
 	private async decisionNeeded(step: WorkflowStep, params: CaseParams, decision: PendingDecision, timeout: string): Promise<void> {
-		await this.notify(step, `notify ${decision}`, {
+		await this.notify(step, `notify ${decision}`, (now) => ({
 			event: "decision_needed",
 			caseId: params.caseId,
 			zoneId: params.zoneId,
 			trigger: params.trigger,
 			decision,
-			deadline: new Date(Date.now() + parseDuration(timeout).ms).toISOString(),
-		});
+			deadline: new Date(now + parseDuration(timeout).ms).toISOString(),
+		}));
 	}
 
 	/**
 	 * Queues a notification for the gateway to post. Best effort: a notification that
-	 * cannot be queued is logged and never fails or holds up the case.
+	 * cannot be queued is logged and never fails or holds up the case. The message is built
+	 * inside the step, so a time it reads (a deadline) is fixed with the step's result.
 	 */
-	private async notify(step: WorkflowStep, name: string, message: Omit<HarnessNotification, "at">): Promise<void> {
+	private async notify(step: WorkflowStep, name: string, build: (now: number) => Omit<HarnessNotification, "at">): Promise<void> {
 		await step.do(name, STORE_STEP, async () => {
+			const now = Date.now();
+			const message = build(now);
 			try {
-				await this.env.NOTIFY.send({ ...message, at: new Date().toISOString() } satisfies HarnessNotification);
+				await this.env.NOTIFY.send({ ...message, at: new Date(now).toISOString() } satisfies HarnessNotification);
 			} catch (err) {
 				log.warn("notification not queued", { caseId: message.caseId, event: message.event, error: errorMessage(err) });
 			}

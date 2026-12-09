@@ -38,7 +38,7 @@ export default defineConfig({
 			triggers.scheduled({ schedule: "0 5 * * *" }),
 			// Notifications the orchestrator queues (NOTIFY_QUEUE in @secops/shared). A message
 			// that still fails after its retries goes to the dead letter queue, kept for review.
-			triggers.queue({ name: "secops-notifications", deadLetterQueue: "secops-notifications-dlq", maxRetries: 5, maxBatchSize: 10 }),
+			triggers.queue({ name: "secops-notifications", deadLetterQueue: "secops-notifications-dlq", maxRetries: 6, maxBatchSize: 10 }),
 		],
 		...(devEmail ? { access: { dev: { aud: DEV_AUD, identity: { email: devEmail, name: "Local developer" } } } } : {}),
 		observability: {

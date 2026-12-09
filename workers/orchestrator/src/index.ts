@@ -85,13 +85,20 @@ export default class Cases extends WorkerEntrypoint<Env> implements CasesRpc {
 			}
 			throw new Error("case could not be opened; retry");
 		}
+		let instanceId: string;
 		try {
-			const instance = await this.env.SECOPS_CASE.create({ id: params.caseId, params });
-			await setWorkflowInstance(this.env.DB, params.caseId, instance.id, now);
+			instanceId = (await this.env.SECOPS_CASE.create({ id: params.caseId, params })).id;
 		} catch (err) {
 			// Close it, so the open-case index does not block the next attempt.
 			await closeCase(this.env.DB, params.caseId, "error", `workflow could not start: ${errorMessage(err)}`, Date.now());
 			throw err;
+		}
+		// The Workflow is running from here on, so a failure to record its ID must not close
+		// the case. The instance ID is the case ID, and every reader falls back to it.
+		try {
+			await setWorkflowInstance(this.env.DB, params.caseId, instanceId, now);
+		} catch (err) {
+			log.warn("workflow instance ID not recorded; readers fall back to the case ID", { caseId: params.caseId, error: errorMessage(err) });
 		}
 		await audit(this.env.DB, {
 			caseId: params.caseId,

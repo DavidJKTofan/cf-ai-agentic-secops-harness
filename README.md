@@ -314,7 +314,7 @@ Treat the URL as a password: anyone who has it can post to the channel. Store it
 - `rehearsed`: an approval was verified in `dry_run` mode and nothing was written.
 - `upkeep_failed`: the daily or weekly Cron run failed.
 
-Delivery is retried for an hour on network errors, 429 and 5xx, then moved to `secops-notifications-dlq`. A webhook that answers 4xx drops the message (it is logged). With the secret empty, nothing is sent. Notifications are best effort: a case never waits on one.
+Delivery is retried for about an hour on network errors, 429 and 5xx (after 1, 2, 4, 8, 16 and 30 minutes), then moved to `secops-notifications-dlq`. A webhook that answers 4xx drops the message (it is logged). With the secret empty, nothing is sent. Notifications are best effort: a case never waits on one.
 
 ## Rollout
 
@@ -357,7 +357,7 @@ Tests run offline with the [Workers Vitest integration](https://developers.cloud
 | `not_checked` items never support an absence claim | `orchestrator/test/validate.test.ts`: "accepts absence only from absence_supported evidence" and the `not_checked` cases |
 | A second case on the same zone waits for the lock | `cf-api/test/apply.test.ts`: "throws busy while another case holds the zone's lock…"; `zone-lock.test.ts` |
 | Drift between the baseline and the live version aborts the deploy | `cf-api/test/apply.test.ts`: "aborts on drift…"; `workflow.test.ts`: "fails the deploy, without writing, when the ruleset drifted…" |
-| Rollback restores exactly `previous_json` | `cf-api/test/apply.test.ts`: "…a rollback restores exactly the previous JSON"; `propose.test.ts`: "rolls back by disabling the rule…" |
+| Rollback only disables the harness rule, and keeps the rule as it was in `previous_json` | `cf-api/test/apply.test.ts`: "promotes a harness rule to Block, then a rollback disables exactly that rule"; `orchestrator/test/propose.test.ts`: "rolls back by disabling the rule and keeping it as previous_json" |
 | Approval timeouts leave the zone unchanged; promotion timeouts leave the rule in Log | `workflow.test.ts`: "treats an approval timeout as no…", "keeps the rule in Log when nobody promotes it in time" |
 | Approvals without a valid Access identity are rejected; a retried `apply()` never writes twice | `gateway/test/access.test.ts`, `decide.test.ts`: "signs the stored request as the Access user, never as a form field says"; `cf-api/test/apply.test.ts`: "returns the recorded result for a retried apply…" |
 

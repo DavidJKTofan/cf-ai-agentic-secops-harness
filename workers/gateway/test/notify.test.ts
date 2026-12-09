@@ -1,7 +1,7 @@
 // Approver notifications: what is posted, where, and what happens when the webhook fails.
 import { describe, expect, it, vi } from "vitest";
 import type { HarnessNotification } from "@secops/shared";
-import { caseUrl, handleNotifications, isDiscordWebhook, parseNotification, postNotification, webhookBody, type NotifyEnv } from "../src/notify.ts";
+import { caseUrl, handleNotifications, isDiscordWebhook, parseNotification, postNotification, retryDelaySeconds, webhookBody, type NotifyEnv } from "../src/notify.ts";
 
 const CASE = "6f1c2c1e-6a4b-4c1e-9d55-0b9a4c1d2e3f";
 const ZONE = "2bb1a91e4cde44fe323f5bac5e84b569";
@@ -22,8 +22,8 @@ function fakeFetch(status: number) {
 	return vi.fn(async (_url: string | URL | Request, _init?: RequestInit) => new Response("ok", { status }));
 }
 
-function message(body: unknown) {
-	return { body, ack: vi.fn(), retry: vi.fn() };
+function message(body: unknown, attempts = 1) {
+	return { body, attempts, ack: vi.fn(), retry: vi.fn() };
 }
 
 describe("message format", () => {
@@ -117,5 +117,17 @@ describe("delivery", () => {
 		await handleNotifications({ queue: "secops-notifications", messages: [later] } as unknown as MessageBatch<unknown>, ENV, fakeFetch(502));
 		expect(later.retry).toHaveBeenCalledWith({ delaySeconds: 60 });
 		expect(later.ack).not.toHaveBeenCalled();
+
+		const fifth = message(decision, 5);
+		await handleNotifications({ queue: "secops-notifications", messages: [fifth] } as unknown as MessageBatch<unknown>, ENV, fakeFetch(502));
+		expect(fifth.retry).toHaveBeenCalledWith({ delaySeconds: 960 });
+	});
+
+	it("backs off for about an hour before the dead-letter queue takes the message", () => {
+		const delays = [1, 2, 3, 4, 5, 6].map(retryDelaySeconds);
+		expect(delays).toEqual([60, 120, 240, 480, 960, 1800]);
+		// Six retries (maxRetries in cloudflare.config.ts), so 61 minutes in all.
+		expect(delays.reduce((a, b) => a + b, 0)).toBe(3660);
+		expect(retryDelaySeconds(20)).toBe(1800);
 	});
 });

@@ -4,7 +4,7 @@
 // Never from a form field, a query parameter or any other header.
 // https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/
 
-import { errorMessage, log } from "@secops/shared";
+import { errorMessage, log, readTextCapped } from "@secops/shared";
 
 export interface Identity {
 	/** Lower-cased email from Access. */
@@ -30,6 +30,12 @@ const KEYS_TTL_MS = 5 * 60_000;
 const REFRESH_MIN_MS = 30_000;
 /** How long past KEYS_TTL_MS the cached keys stay usable while the certs endpoint fails. */
 const STALE_MS = 60 * 60_000;
+/**
+ * Every request in the isolate waits on the one refresh, so a certs endpoint that hangs must
+ * fail fast instead of stalling the UI. The response is a handful of keys: a few KiB.
+ */
+const KEYS_FETCH_TIMEOUT_MS = 5_000;
+const MAX_KEYS_BYTES = 64 * 1024;
 
 /** Accepts "team.cloudflareaccess.com" or "https://team.cloudflareaccess.com". */
 export function teamHost(value: string | undefined): string | null {
@@ -184,9 +190,21 @@ interface Jwk {
 
 async function fetchKeys(host: string, now: number): Promise<KeySet> {
 	// A redirect is not followed: it is not a 2xx, so it fails like any other error.
-	const response = await fetch(`https://${host}/cdn-cgi/access/certs`, { redirect: "manual" });
-	if (!response.ok) throw new Error(`certs endpoint returned ${response.status}`);
-	const body = (await response.json()) as { keys?: Jwk[] };
+	// The timeout covers the response body too: aborting errors a body still being read.
+	const response = await fetch(`https://${host}/cdn-cgi/access/certs`, { redirect: "manual", signal: AbortSignal.timeout(KEYS_FETCH_TIMEOUT_MS) });
+	if (!response.ok) {
+		await response.body?.cancel().catch(() => {});
+		throw new Error(`certs endpoint returned ${response.status}`);
+	}
+	const text = await readTextCapped(response, MAX_KEYS_BYTES);
+	if (!text.ok) throw new Error(`certs endpoint response is over ${MAX_KEYS_BYTES} bytes`);
+	let body: { keys?: Jwk[] };
+	try {
+		body = JSON.parse(text.text) as { keys?: Jwk[] };
+	} catch {
+		throw new Error("certs endpoint did not return JSON");
+	}
+	if (!isObject(body)) throw new Error("certs endpoint did not return a JSON object");
 	const keys = new Map<string, CryptoKey>();
 	for (const jwk of (body.keys ?? []).slice(0, 10)) {
 		if (typeof jwk.kid !== "string" || jwk.kty !== "RSA" || typeof jwk.n !== "string" || typeof jwk.e !== "string") continue;
