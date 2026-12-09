@@ -284,6 +284,18 @@ describe("case page", () => {
 			expect(ok).not.toContain("Coverage gap");
 		});
 
+		it("shows the coverage gap first while an unrelated proposal waits for a decision", async () => {
+			const closed = await zeroWireView(loggedRuleset, { status: "absence_supported", summary: { windowComplete: true, rules: [{ ruleId: RULE, totalMatches: 0, byAction: [] }] } });
+			const waiting: CaseView = { ...closed, status: "awaiting_approval", outcome: null, outcomeReason: null, pending: [{ proposalId: closed.proposals[0]!.id, stage: "log" }] as CaseView["pending"] };
+			const summary = outcomeSummary(waiting, { accountId: null }, viewer);
+			expect(summary.title).toBe("Your decision is needed");
+			const [first, ...rest] = summary.steps.map((s) => `${s.text}`);
+			expect(first).toContain("<strong>Coverage gap:</strong>");
+			expect(rest.some((s) => s.includes("Approve or reject"))).toBe(true);
+			// Not a closed case: the briefing's other steps and generic advice stay out.
+			expect(rest.some((s) => s.includes("/.env"))).toBe(false);
+		});
+
 		it("escapes evidence values it shows", async () => {
 			const v = await zeroWireView({ ...loggedRuleset, deployments: [{ ...loggedRuleset.deployments[0], executeRuleId: XSS }] }, null);
 			expect(steps(v)[0]).not.toContain("<script>");
