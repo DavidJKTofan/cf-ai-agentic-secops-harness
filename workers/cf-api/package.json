@@ -11,7 +11,8 @@
 		"deploy:dry-run": "cf deploy --dry-run",
 		"types": "cf workers types",
 		"typecheck": "cf workers types && tsc -p tsconfig.json --noEmit",
-		"test": "vp test run"
+		"test": "vp test run",
+		"lint": "vp lint"
 	},
 	"dependencies": {
 		"@secops/shared": "*"

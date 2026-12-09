@@ -1,0 +1,31 @@
+# Weekly dependency updates. Grouped so packages that must move together arrive in one
+# pull request: vite-plus pins its own vite and vitest, and the cf CLI moves with the
+# Cloudflare Vite and Vitest plugins. Updates wait a week after release, so a compromised
+# version is more likely to be caught upstream before it reaches this repository.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    groups:
+      cloudflare:
+        patterns: ["cf", "@cloudflare/*", "@msw/cloudflare"]
+      vite-plus:
+        patterns: ["vite-plus", "vite", "vitest", "@voidzero-dev/*"]
+      dev-tools:
+        dependency-type: development
+        exclude-patterns: ["cf", "@cloudflare/*", "@msw/cloudflare", "vite-plus", "vite", "vitest", "@voidzero-dev/*"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]

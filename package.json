@@ -16,7 +16,8 @@
 		"typecheck": "npm run typecheck --workspaces --if-present && tsc -p test/architecture/tsconfig.json",
 		"test": "npm run types && vp test run",
 		"test:watch": "vp test",
-		"check": "npm run typecheck && npm test",
+		"lint": "npm run lint --workspaces --if-present",
+		"check": "npm run typecheck && npm run lint && npm test",
 		"deploy": "node scripts/deploy.mjs",
 		"deploy:dry-run": "node scripts/deploy.mjs --dry-run"
 	},
