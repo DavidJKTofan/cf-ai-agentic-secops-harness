@@ -56,7 +56,7 @@ Every case is one [Workflow](https://developers.cloudflare.com/workflows/) insta
 1. **Intake.** A Notifications webhook, an analyst's Zero Wire form or the weekly Cron opens a case. Repeated alerts fold into the open case.
 2. **Collect.** One step per source (security events, traffic baseline, rulesets, IP and ASN intel, Threat Events, the Zero Wire briefing from Radar's JSON Feed, and the managed rule IDs of the WAF rules the briefing names). Each item is redacted, stored once in R2 with its SHA-256, and indexed in D1 with a status: `match`, `no_match`, `absence_supported` or `not_checked`. `not_checked` never counts as "nothing found".
 3. **Analyze.** Four specialists (traffic, configuration, intelligence, exposure) run in parallel, each a single JSON Mode model call with no tools. They see only evidence facts, delimited as untrusted data.
-4. **Validate.** Code, not a model, drops every claim that cites nothing, cites an unknown item, relies on `not_checked` evidence, or claims absence without `absence_supported` evidence. Template parameters must appear in the cited evidence, and those that must hold together (a host, a path and a fingerprint, say) in one row of it. Synthesis is deterministic.
+4. **Validate.** Code, not a model, drops every claim that cites nothing, cites an unknown item, relies on `not_checked` evidence, or claims absence without `absence_supported` evidence. Template parameters must appear in the cited evidence, and those that must hold together (a host, a path and a fingerprint, say) in one row of it. A rate limit or custom rule (T1, T2) is dropped when at least half the security events for its host and path (and JA4) were let through by the zone's own rules (`skip`, `bypass` or `allow`): that traffic is the team's allowlist, not an attack. Synthesis is deterministic.
 5. **Propose and dry run.** The model may only pick a [rule template](#rule-templates) (T1–T4) and its parameters; code renders the rule, with a description prefix the broker enforces. T1, T2 and T3 start in Log, which records matches without blocking; T4, a false-positive exception, applies at once and logs what it skips. Templates that start in Log are skipped on zones that are not on an Enterprise plan (see [Requirements](#requirements)). The broker then sends the exact body with `?dry_run=true`. A failure ends the case without asking anyone.
 6. **Approve.** A person reviews the evidence, the exact request and a diff in the gateway UI. The gateway signs the decision with `APPROVAL_KEY`, and approvers hear about it in their chat.
 7. **Apply in Log.** The broker verifies the signature again, takes the zone's lock, checks for drift and creates the rule.
@@ -235,7 +235,7 @@ Each template has three names:
 
 ### Which template a case gets
 
-1. Each specialist may recommend at most one template, and only those assigned to it: the traffic specialist T1 or T2, the configuration specialist T3 or T4, the exposure specialist T3, and the intelligence specialist none. A recommendation whose parameters fail validation is dropped, and the case page shows why.
+1. Each specialist may recommend at most one template, and only those assigned to it: the traffic specialist T1 or T2, the configuration specialist T3 or T4, the exposure specialist T3, and the intelligence specialist none. A recommendation whose parameters fail validation is dropped, and the case page shows why. That includes a T1 or T2 aimed at allowlisted traffic: when at least half the security events for its host and path (and JA4, for T1) have action `skip`, `bypass` or `allow`, the zone's own rules let that traffic through on purpose, so the harness does not rate limit or block it. The case page names the rules that skipped it.
 2. A recommendation must fit the case's classification: T1, T2 and T3 only for attacks (`exploit_attempt`, `credential_attack`, `api_abuse`, `automated_scanning`), T4 only for `false_positive`.
 3. The remaining recommendations are ordered narrowest first: T4, T3, T1, T2. The first one that `SECOPS_ALLOWED_TEMPLATES` allows and the zone's plan can run becomes the case's one proposal.
 4. When none is left, the case closes as `no_action` and says why: no specialist recommended a change, or which recommendation was passed over and why. The findings are still the report.
@@ -365,7 +365,7 @@ Tests run offline with the [Workers Vitest integration](https://developers.cloud
 
 These depend on a real account and were not exercised by the offline tests. The dry run catches most of them before anything changes.
 
-- The GraphQL dimension names used for JA4 in security events, and the joint groupings (host, path and JA4; host, path, rule and action) behind `ev-security-events-joint`.
+- The GraphQL dimension names used for JA4 in security events, and the joint groupings (host, path, JA4 and action; host, path, rule and action) behind `ev-security-events-joint`.
 - `lower()` with an `in {…}` set and `starts_with()` in rate limiting rule expressions, and a rate limiting rule promoted from Log to `managed_challenge` keeping its `mitigation_timeout`.
 - T3's `ev-impact` filters on the managed rule ID, so it counts that rule's matches from your own deployment as well as the harness rule's. The case page says so.
 - Where each Notifications alert type puts the zone in `data`. The gateway reads `zone_tag` or `zone_id` and falls back to `?zone=` on the webhook URL.
@@ -407,6 +407,29 @@ Some copies live outside D1 and R2 and expire on their own schedule:
 - AI Gateway logs the prompts it relays, which contain evidence facts. Set its [log retention](https://developers.cloudflare.com/ai-gateway/observability/logging/) or turn logging off.
 - Workers Logs keeps each Worker's logs, which carry case IDs and Access emails, for its retention period.
 - The broker's per-zone lock holds case and proposal IDs, never evidence: its change log and dry runs for 7 days, and its record of applied writes, so a retried write is never applied twice, without expiry.
+
+### Backup and restore
+
+The audit trail lives in D1, and the evidence each decision was based on in R2. Back them up as your audit policy requires; the harness does not do it for you.
+
+- **D1, point in time.** [Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/) is always on: you can restore the `secops` database to any minute of the last 30 days (7 on the Workers Free plan). A restore overwrites the database in place and cancels queries in flight, so run it while no case is running, and note the bookmark it prints so you can undo it. Find the database ID with `npx cf d1 list`, then:
+
+  ```bash
+  npx cf d1 time-travel restore <database-id> --timestamp=2026-12-01T08:00:00Z
+  ```
+
+- **D1, longer than 30 days.** Export to a SQL file. `cf` has no D1 export yet, so use Wrangler, which signs in separately (`npx wrangler login`, or a `CLOUDFLARE_API_TOKEN` with D1 Edit). An export blocks every other query on the database until it finishes, so run it off-peak. The file holds approvers' emails and the full audit trail: store it like the database.
+
+  ```bash
+  npx wrangler d1 export secops --remote --output=secops-$(date +%F).sql
+  ```
+
+- **R2.** Evidence objects are written once under `cases/<caseId>/` and never changed, and each case's sealed manifest records their SHA-256, so a copy can be checked against it. To keep a copy outside the bucket, copy `cases/` with any tool that speaks R2's [S3-compatible API](https://developers.cloudflare.com/r2/api/s3/api/), using a read-only R2 token.
+- **The broker's lock.** Each zone's `ZoneChangeLock` holds the change log and the record of applied writes that stops a retried write from applying twice. To keep a copy, export it without waking the object:
+
+  ```bash
+  npx cf durable-objects export --worker secops-cf-api --class ZoneChangeLock --name zone:<zone ID> --output=lock-<zone ID>.sqlite
+  ```
 
 ## Disclaimer
 
