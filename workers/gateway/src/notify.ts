@@ -18,7 +18,19 @@ const TIMEOUT_MS = 10_000;
 /** Discord refuses message content over 2,000 characters. */
 const DISCORD_MAX_CONTENT = 2000;
 const DISCORD_HOSTS = new Set(["discord.com", "discordapp.com", "ptb.discord.com", "canary.discord.com"]);
-const RETRY_DELAY_SECONDS = 60;
+/**
+ * Backoff between deliveries: 1, 2, 4, 8, 16, then 30 minutes. With the consumer's
+ * maxRetries of 6 (cloudflare.config.ts) a message is retried for about an hour before it
+ * moves to the dead-letter queue.
+ */
+const RETRY_BASE_SECONDS = 60;
+const RETRY_MAX_SECONDS = 1800;
+
+/** The delay before the next delivery, after `attempts` deliveries (1 on the first). */
+export function retryDelaySeconds(attempts: number): number {
+	const n = Math.max(1, Math.floor(attempts));
+	return Math.min(RETRY_BASE_SECONDS * 2 ** (n - 1), RETRY_MAX_SECONDS);
+}
 
 export type PostResult = "sent" | "skipped" | "retry" | "dropped";
 
@@ -99,7 +111,7 @@ export async function postNotification(env: NotifyEnv, n: HarnessNotification, s
 	return "dropped";
 }
 
-/** The queue consumer: one webhook call per message, retried with a delay on transient failures. */
+/** The queue consumer: one webhook call per message, retried with a growing delay on transient failures. */
 export async function handleNotifications(batch: MessageBatch<unknown>, env: NotifyEnv, send: typeof fetch = fetch): Promise<void> {
 	let skipped = 0;
 	for (const message of batch.messages) {
@@ -110,7 +122,7 @@ export async function handleNotifications(batch: MessageBatch<unknown>, env: Not
 			continue;
 		}
 		const result = await postNotification(env, n, send);
-		if (result === "retry") message.retry({ delaySeconds: RETRY_DELAY_SECONDS });
+		if (result === "retry") message.retry({ delaySeconds: retryDelaySeconds(message.attempts) });
 		else message.ack();
 		if (result === "skipped") skipped++;
 	}

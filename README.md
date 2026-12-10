@@ -56,7 +56,7 @@ Every case is one [Workflow](https://developers.cloudflare.com/workflows/) insta
 1. **Intake.** A Notifications webhook, an analyst's Zero Wire form or the weekly Cron opens a case. Repeated alerts fold into the open case.
 2. **Collect.** One step per source (security events, traffic baseline, rulesets, IP and ASN intel, Threat Events, the Zero Wire briefing from Radar's JSON Feed, and the managed rule IDs of the WAF rules the briefing names). Each item is redacted, stored once in R2 with its SHA-256, and indexed in D1 with a status: `match`, `no_match`, `absence_supported` or `not_checked`. `not_checked` never counts as "nothing found".
 3. **Analyze.** Four specialists (traffic, configuration, intelligence, exposure) run in parallel, each a single JSON Mode model call with no tools. They see only evidence facts, delimited as untrusted data.
-4. **Validate.** Code, not a model, drops every claim that cites nothing, cites an unknown item, relies on `not_checked` evidence, or claims absence without `absence_supported` evidence. Template parameters must appear in the cited evidence, and those that must hold together (a host, a path and a fingerprint, say) in one row of it. Synthesis is deterministic.
+4. **Validate.** Code, not a model, drops every claim that cites nothing, cites an unknown item, relies on `not_checked` evidence, or claims absence without `absence_supported` evidence. Template parameters must appear in the cited evidence, and those that must hold together (a host, a path and a fingerprint, say) in one row of it. A rate limit or custom rule (T1, T2) is dropped when at least half the security events for its host and path (and JA4) were let through by the zone's own rules (`skip`, `bypass` or `allow`): that traffic is the team's allowlist, not an attack. Synthesis is deterministic.
 5. **Propose and dry run.** The model may only pick a [rule template](#rule-templates) (T1–T4) and its parameters; code renders the rule, with a description prefix the broker enforces. T1, T2 and T3 start in Log, which records matches without blocking; T4, a false-positive exception, applies at once and logs what it skips. Templates that start in Log are skipped on zones that are not on an Enterprise plan (see [Requirements](#requirements)). The broker then sends the exact body with `?dry_run=true`. A failure ends the case without asking anyone.
 6. **Approve.** A person reviews the evidence, the exact request and a diff in the gateway UI. The gateway signs the decision with `APPROVAL_KEY`, and approvers hear about it in their chat.
 7. **Apply in Log.** The broker verifies the signature again, takes the zone's lock, checks for drift and creates the rule.
@@ -149,13 +149,15 @@ Open a Zero Wire case from the UI to follow one end to end. Without tokens and m
 
    Later deploys need only `npm run deploy`: each Worker keeps its secrets. To change one, run for example `npx cf workers secrets update CF_READ_TOKEN --worker secops-cf-api`, which prompts for the value.
 
+   If a Worker has a [gradual deployment](https://developers.cloudflare.com/workers/versions-and-deployments/gradual-deployments/) running, or was changed outside this repository, `cf deploy` stops and asks before it replaces it with the new version at 100%. To replace it without asking, as CI must, run `npm run deploy -- --force`; in GitHub, tick **force** when you start the Deploy workflow.
+
    **Upgrading a deployment from before notifications?** The gateway now declares the `NOTIFY_WEBHOOK_URL` secret. Set it once before you deploy, to a URL or to an empty value: `npx cf workers secrets update NOTIFY_WEBHOOK_URL --worker secops-gateway`.
 
 6. Create an [AI Gateway](https://developers.cloudflare.com/ai-gateway/) named `secops` (or set `SECOPS_AI_GATEWAY_ID`) for logging, rate limiting and caching of model calls.
 7. Protect the gateway. Set `SECOPS_GATEWAY_HOSTNAME`, then create an Access application for that hostname, with a policy that allows only your approvers and requires strong MFA. Add a second, more specific application or policy that bypasses Access for `/webhooks/notifications` only. Set `SECOPS_TEAM_DOMAIN` (for example `yourteam.cloudflareaccess.com`) and `SECOPS_ACCESS_AUD` (the application's AUD tag), then deploy again. The gateway verifies the Access token itself, so a missing policy fails closed.
 8. Connect alerts. Create a [Notifications webhook](https://developers.cloudflare.com/notifications/get-started/configure-webhooks/) to `https://<your-hostname>/webhooks/notifications` with your `WEBHOOK_SECRET` as the secret, and subscribe the Security Events Alert or Advanced Security Events Alert to it. If an alert type does not name its zone in the payload, add `?zone=<zone ID>` to the URL. For Threat Events, add `&trigger=threat_events`. Cloudflare's test sends ("Save and Test" on the destination, "Test" on a policy) are answered with 202 and open no case.
 
-`.github/workflows/deploy.yml` runs the same deploy by hand from GitHub, in a `production` environment that you can protect with required reviewers. `.github/workflows/ci.yml` type checks, tests and dry-runs every push without credentials.
+`.github/workflows/deploy.yml` runs the same deploy by hand from GitHub, in a `production` environment that you can protect with required reviewers. `.github/workflows/ci.yml` type checks, lints, tests and dry-runs every push without credentials. Both workflows pin their actions to commit SHAs, and Dependabot (`.github/dependabot.yml`) proposes updates weekly, a week after each release.
 
 To deploy with [Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/) instead, connect each Worker separately, with its folder as the root directory and `packages/shared/**` in its watch paths, and set the build variables on each.
 
@@ -233,7 +235,7 @@ Each template has three names:
 
 ### Which template a case gets
 
-1. Each specialist may recommend at most one template, and only those assigned to it: the traffic specialist T1 or T2, the configuration specialist T3 or T4, the exposure specialist T3, and the intelligence specialist none. A recommendation whose parameters fail validation is dropped, and the case page shows why.
+1. Each specialist may recommend at most one template, and only those assigned to it: the traffic specialist T1 or T2, the configuration specialist T3 or T4, the exposure specialist T3, and the intelligence specialist none. A recommendation whose parameters fail validation is dropped, and the case page shows why. That includes a T1 or T2 aimed at allowlisted traffic: when at least half the security events for its host and path (and JA4, for T1) have action `skip`, `bypass` or `allow`, the zone's own rules let that traffic through on purpose, so the harness does not rate limit or block it. The case page names the rules that skipped it.
 2. A recommendation must fit the case's classification: T1, T2 and T3 only for attacks (`exploit_attempt`, `credential_attack`, `api_abuse`, `automated_scanning`), T4 only for `false_positive`.
 3. The remaining recommendations are ordered narrowest first: T4, T3, T1, T2. The first one that `SECOPS_ALLOWED_TEMPLATES` allows and the zone's plan can run becomes the case's one proposal.
 4. When none is left, the case closes as `no_action` and says why: no specialist recommended a change, or which recommendation was passed over and why. The findings are still the report.
@@ -312,7 +314,7 @@ Treat the URL as a password: anyone who has it can post to the channel. Store it
 - `rehearsed`: an approval was verified in `dry_run` mode and nothing was written.
 - `upkeep_failed`: the daily or weekly Cron run failed.
 
-Delivery is retried for an hour on network errors, 429 and 5xx, then moved to `secops-notifications-dlq`. A webhook that answers 4xx drops the message (it is logged). With the secret empty, nothing is sent. Notifications are best effort: a case never waits on one.
+Delivery is retried for about an hour on network errors, 429 and 5xx (after 1, 2, 4, 8, 16 and 30 minutes), then moved to `secops-notifications-dlq`. A webhook that answers 4xx drops the message (it is logged). With the secret empty, nothing is sent. Notifications are best effort: a case never waits on one.
 
 ## Rollout
 
@@ -338,10 +340,14 @@ npm run typecheck
 ```
 
 ```bash
+npm run lint
+```
+
+```bash
 npm test
 ```
 
-Tests run offline with the [Workers Vitest integration](https://developers.cloudflare.com/workers/testing/vitest-integration/): each Worker runs in workerd with its real `cloudflare.config.ts`. The broker's Cloudflare API is mocked with MSW. The orchestrator talks to a fake broker over its real service binding, and its Workflow is driven with `introspectWorkflow`. The gateway verifies real RS256 Access tokens against a key generated in the test.
+Tests run offline with the [Workers Vitest integration](https://developers.cloudflare.com/workers/testing/vitest-integration/): each Worker runs in workerd with its real `cloudflare.config.ts`. The broker's Cloudflare API is mocked with MSW. The orchestrator talks to a fake broker over its real service binding, and its Workflow is driven with `introspectWorkflow`. The gateway verifies real RS256 Access tokens against a key generated in the test. `npm run lint` runs type-aware oxlint on each Worker and fails on a promise nobody awaits.
 
 | Acceptance criterion (spec section 8) | Evidence |
 |---|---|
@@ -355,7 +361,7 @@ Tests run offline with the [Workers Vitest integration](https://developers.cloud
 | `not_checked` items never support an absence claim | `orchestrator/test/validate.test.ts`: "accepts absence only from absence_supported evidence" and the `not_checked` cases |
 | A second case on the same zone waits for the lock | `cf-api/test/apply.test.ts`: "throws busy while another case holds the zone's lock…"; `zone-lock.test.ts` |
 | Drift between the baseline and the live version aborts the deploy | `cf-api/test/apply.test.ts`: "aborts on drift…"; `workflow.test.ts`: "fails the deploy, without writing, when the ruleset drifted…" |
-| Rollback restores exactly `previous_json` | `cf-api/test/apply.test.ts`: "…a rollback restores exactly the previous JSON"; `propose.test.ts`: "rolls back by disabling the rule…" |
+| Rollback only disables the harness rule, and keeps the rule as it was in `previous_json` | `cf-api/test/apply.test.ts`: "promotes a harness rule to Block, then a rollback disables exactly that rule"; `orchestrator/test/propose.test.ts`: "rolls back by disabling the rule and keeping it as previous_json" |
 | Approval timeouts leave the zone unchanged; promotion timeouts leave the rule in Log | `workflow.test.ts`: "treats an approval timeout as no…", "keeps the rule in Log when nobody promotes it in time" |
 | Approvals without a valid Access identity are rejected; a retried `apply()` never writes twice | `gateway/test/access.test.ts`, `decide.test.ts`: "signs the stored request as the Access user, never as a form field says"; `cf-api/test/apply.test.ts`: "returns the recorded result for a retried apply…" |
 
@@ -363,19 +369,18 @@ Tests run offline with the [Workers Vitest integration](https://developers.cloud
 
 These depend on a real account and were not exercised by the offline tests. The dry run catches most of them before anything changes.
 
-- The GraphQL dimension names used for JA4 in security events, and the joint groupings (host, path and JA4; host, path, rule and action) behind `ev-security-events-joint`.
+- The GraphQL dimension names used for JA4 in security events, and the joint groupings (host, path, JA4 and action; host, path, rule and action) behind `ev-security-events-joint`.
 - `lower()` with an `in {…}` set and `starts_with()` in rate limiting rule expressions, and a rate limiting rule promoted from Log to `managed_challenge` keeping its `mitigation_timeout`.
 - T3's `ev-impact` filters on the managed rule ID, so it counts that rule's matches from your own deployment as well as the harness rule's. The case page says so.
 - Where each Notifications alert type puts the zone in `data`. The gateway reads `zone_tag` or `zone_id` and falls back to `?zone=` on the webhook URL.
 - The zone plan comes from `plan.legacy_id` in `GET /zones/{zone_id}`, which the API marks as deprecated. If it disappears, the plan reads as unknown and no template is skipped; the dry run still refuses Log on other plans.
 - The Deploy button with this three-Worker `cf` project.
-- `cf` is a release candidate (`1.0.0-rc.7`); commands and configuration may still change.
 
 ## Operate
 
 - Follow one case across all three Workers in [Workers Logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/) by filtering on `caseId`. Each Workflow step's output is in the dashboard's Workflows view; every case page links to its instance.
 - The UI runs no JavaScript. The case list is searchable and filterable through its query string (bookmark a view such as `/cases?status=awaiting_decision`). A case page reloads itself every few seconds while the Workflow collects or analyzes, or applies a decision just recorded, and never while it waits for one. `/glossary` defines every evidence ID and status.
-- Ship each Worker on its own with [gradual deployments](https://developers.cloudflare.com/workers/versions-and-deployments/gradual-deployments/).
+- Ship each Worker on its own with [gradual deployments](https://developers.cloudflare.com/workers/versions-and-deployments/gradual-deployments/). A later `npm run deploy` stops at a Worker that is mid-rollout rather than override the split; finish or roll back the rollout first, or pass `--force` to replace it.
 - Rotate the API tokens and `APPROVAL_KEY` before they expire, and review token permissions whenever the scope changes.
 - Whoever can deploy the broker controls what it does: deploy through reviewed CI with a token scoped to these Workers.
 - Watch `secops-notifications-dlq` in the dashboard's Queues view: messages there are notifications nobody received.
@@ -406,6 +411,29 @@ Some copies live outside D1 and R2 and expire on their own schedule:
 - AI Gateway logs the prompts it relays, which contain evidence facts. Set its [log retention](https://developers.cloudflare.com/ai-gateway/observability/logging/) or turn logging off.
 - Workers Logs keeps each Worker's logs, which carry case IDs and Access emails, for its retention period.
 - The broker's per-zone lock holds case and proposal IDs, never evidence: its change log and dry runs for 7 days, and its record of applied writes, so a retried write is never applied twice, without expiry.
+
+### Backup and restore
+
+The audit trail lives in D1, and the evidence each decision was based on in R2. Back them up as your audit policy requires; the harness does not do it for you.
+
+- **D1, point in time.** [Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/) is always on: you can restore the `secops` database to any minute of the last 30 days (7 on the Workers Free plan). A restore overwrites the database in place and cancels queries in flight, so run it while no case is running, and note the bookmark it prints so you can undo it. Find the database ID with `npx cf d1 list`, then:
+
+  ```bash
+  npx cf d1 time-travel restore <database-id> --timestamp=2026-12-01T08:00:00Z
+  ```
+
+- **D1, longer than 30 days.** Export to a SQL file. `cf` has no D1 export yet, so use Wrangler, which signs in separately (`npx wrangler login`, or a `CLOUDFLARE_API_TOKEN` with D1 Edit) and needs the account ID when it can see more than one account. An export blocks every other query on the database until it finishes, so run it off-peak. The file holds approvers' emails and the full audit trail: store it like the database.
+
+  ```bash
+  CLOUDFLARE_ACCOUNT_ID=<account ID> npx wrangler d1 export secops --remote --output=secops-$(date +%F).sql
+  ```
+
+- **R2.** Evidence objects are written once under `cases/<caseId>/` and never changed, and each case's sealed manifest records their SHA-256, so a copy can be checked against it. To keep a copy outside the bucket, copy `cases/` with any tool that speaks R2's [S3-compatible API](https://developers.cloudflare.com/r2/api/s3/api/), using a read-only R2 token.
+- **The broker's lock.** Each zone's `ZoneChangeLock` holds the change log and the record of applied writes that stops a retried write from applying twice. To keep a copy, export it without waking the object:
+
+  ```bash
+  npx cf durable-objects export --worker secops-cf-api --class ZoneChangeLock --name zone:<zone ID> --output=lock-<zone ID>.sqlite
+  ```
 
 ## Disclaimer
 

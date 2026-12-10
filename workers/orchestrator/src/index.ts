@@ -41,6 +41,7 @@ import {
 	pendingOf,
 	setWorkflowInstance,
 	staleOpenCases,
+	WORKFLOW_NOT_STARTED,
 } from "./cases.ts";
 import { getItem, readRaw } from "./evidence-store.ts";
 import { casePlan } from "./plan.ts";
@@ -85,21 +86,34 @@ export default class Cases extends WorkerEntrypoint<Env> implements CasesRpc {
 			}
 			throw new Error("case could not be opened; retry");
 		}
+		let instanceId: string;
 		try {
-			const instance = await this.env.SECOPS_CASE.create({ id: params.caseId, params });
-			await setWorkflowInstance(this.env.DB, params.caseId, instance.id, now);
+			instanceId = (await this.env.SECOPS_CASE.create({ id: params.caseId, params })).id;
 		} catch (err) {
 			// Close it, so the open-case index does not block the next attempt.
-			await closeCase(this.env.DB, params.caseId, "error", `workflow could not start: ${errorMessage(err)}`, Date.now());
+			await closeCase(this.env.DB, params.caseId, "error", `${WORKFLOW_NOT_STARTED}: ${errorMessage(err)}`, Date.now());
 			throw err;
 		}
-		await audit(this.env.DB, {
-			caseId: params.caseId,
-			actor: params.openedBy,
-			action: "case opened",
-			detail: { trigger: params.trigger, ref: params.ref, zoneId: params.zoneId },
-			now,
-		});
+		// The Workflow is running from here on, so a failure to record its ID must not close
+		// the case. The instance ID is the case ID, and every reader falls back to it.
+		try {
+			await setWorkflowInstance(this.env.DB, params.caseId, instanceId, now);
+		} catch (err) {
+			log.warn("workflow instance ID not recorded; readers fall back to the case ID", { caseId: params.caseId, error: errorMessage(err) });
+		}
+		// Likewise: the case is open and running, so answering with an error would only make
+		// the caller retry into the open case. The log line keeps the record instead.
+		try {
+			await audit(this.env.DB, {
+				caseId: params.caseId,
+				actor: params.openedBy,
+				action: "case opened",
+				detail: { trigger: params.trigger, ref: params.ref, zoneId: params.zoneId },
+				now,
+			});
+		} catch (err) {
+			log.warn("case opened, but its audit event was not recorded", { caseId: params.caseId, openedBy: params.openedBy, error: errorMessage(err) });
+		}
 		log.info("case opened", { caseId: params.caseId, trigger: params.trigger });
 		return { caseId: params.caseId, created: true };
 	}

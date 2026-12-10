@@ -190,7 +190,7 @@ One step per collector ([`collect/`](workers/orchestrator/src/collect/)). Each c
 | Evidence ID | Source | What | Triggers |
 |---|---|---|---|
 | `ev-security-events` | GraphQL `firewallEventsAdaptiveGroups` | The window's true total, and the top values per dimension (action, source, rule, IP, ASN, country, host, path, JA4), in one aliased query | All |
-| `ev-security-events-joint` | The same query | The top combinations seen together: host, path and JA4; host, path, rule and action. Template parameters must come from one row | All |
+| `ev-security-events-joint` | The same query | The top combinations seen together: host, path, JA4 and action; host, path, rule and action. Template parameters must come from one row, and the actions show traffic the zone's own rules skip | All |
 | `ev-traffic-baseline` | GraphQL `httpRequestsAdaptiveGroups` | Normal traffic to compare against: seven days of eyeball requests, the true total from an ungrouped aggregate, and the top 100 path-and-status groups (status classes, top paths), in one aliased query | All but expiry |
 | `ev-rules-custom`, `ev-rules-ratelimit`, `ev-rules-managed` | Rulesets API | Each phase's entry point ruleset, its version and which rules the harness owns | All |
 | `ev-intel-ip-N`, `ev-intel-asn-N` | Intel API | Context for the top three IPs and ASNs in the security events, looked up in parallel | All but expiry |
@@ -217,7 +217,11 @@ A specialist whose evidence is all `not_checked` skips the model call. The brief
 
 ### 4. Validate
 
-[`validate.ts`](workers/orchestrator/src/validate.ts) drops every claim that cites nothing, cites an unknown item, relies on `not_checked` evidence, or claims absence without `absence_supported` evidence. Each template parameter must appear verbatim in a cited item, and the parameters that belong together (T1's host, path and JA4; T2's host and path; T4's host, path and rule ID) must appear in **one row** of one cited item, which `ev-security-events-joint` provides. Separate top lists show that a JA4 and a path were each common, not that the JA4 was seen on that path. Synthesis ([`synthesis.ts`](workers/orchestrator/src/analyze/synthesis.ts)) is deterministic. A case with no surviving claim closes as `insufficient_evidence`.
+[`validate.ts`](workers/orchestrator/src/validate.ts) drops every claim that cites nothing, cites an unknown item, relies on `not_checked` evidence, or claims absence without `absence_supported` evidence. Each template parameter must appear verbatim in a cited item, and the parameters that belong together (T1's host, path and JA4; T2's host and path; T4's host, path and rule ID) must appear in **one row** of one cited item, which `ev-security-events-joint` provides. Separate top lists show that a JA4 and a path were each common, not that the JA4 was seen on that path.
+
+A T1 or T2 is also dropped when it would rate limit or block the team's own allowlist: when at least half (`ALLOWLISTED_SHARE`) of the `ev-security-events-joint` events for its host and path, and for T1 its JA4, have an action in `ALLOWLIST_ACTIONS` (`skip`, its older name `bypass`, or `allow`). Those requests matched a rule the zone's owners wrote to let them through, so a high count there is expected traffic, not an attack. The reason names the rules that skipped it, so the case page shows which allowlist to review if it is too broad. T3 and T4 change a managed rule and are not checked this way.
+
+Synthesis ([`synthesis.ts`](workers/orchestrator/src/analyze/synthesis.ts)) is deterministic. A case with no surviving claim closes as `insufficient_evidence`.
 
 ### 5. Propose and dry run
 
@@ -316,11 +320,14 @@ workers/gateway/src/
 workers/orchestrator/src/
   index.ts              Cases RPC: openCase, getCase, listCases, getEvidence, decide, openExpiryCases, reconcileOpenCases,
                         previewDeletion, deleteCase, purgeOldCases
+  case-input.ts         validates openCase input: the orchestrator's own boundary, behind the gateway's checks
   retention.ts          deleting a case and its evidence, the checks that keep one, the retention purge
   workflow.ts           SecOpsCase: the order of stages, nothing else
+  settings.ts           case settings, read once in the Workflow's first step so replays see the same values
+  plan.ts               what a case will run, for the gateway's progress view, from the registries the Workflow uses
   case-steps.ts         the bodies of the proposal and change steps
   collect/              one file per evidence source
-  evidence-store.ts     redaction, write-once R2, SHA-256, D1 index, sealed manifests
+  evidence-store.ts     write-once R2, SHA-256, D1 index, sealed manifests; redact.ts removes credentials first
   analyze/model.ts      the only file that calls a model
   analyze/specialists/  one definition per specialist
   validate.ts           schema, citations, allow-lists, parameter checks

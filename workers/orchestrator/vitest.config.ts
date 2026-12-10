@@ -21,7 +21,7 @@ export default defineConfig({
 						name: "secops-cf-api",
 						modules: true,
 						scriptPath: "./test/fake-broker.js",
-						compatibilityDate: "2026-11-27",
+						compatibilityDate: "2026-12-07",
 						compatibilityFlags: ["nodejs_compat"],
 					},
 				],

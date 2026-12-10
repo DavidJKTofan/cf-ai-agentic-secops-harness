@@ -196,6 +196,27 @@ describe("safe defaults (a fresh clone changes nothing)", () => {
 		expect(ids(deploy)).toEqual(ids(shared));
 		expect(ids(deploy).length).toBe(4);
 	});
+
+	it("passes every build setting through the GitHub deploy and documents it in the README", () => {
+		const names = new Set<string>();
+		for (const dir of Object.values(WORKERS)) {
+			for (const m of readFileSync(join(root, dir, "cloudflare.config.ts"), "utf8").matchAll(/setting\("(SECOPS_[A-Z0-9_]+)"/g)) names.add(m[1]!);
+		}
+		// Local development only: the deploy script refuses to run with it set.
+		names.delete("SECOPS_DEV_ACCESS_EMAIL");
+		expect(names.size).toBeGreaterThan(20);
+		const workflow = readFileSync(join(root, ".github/workflows/deploy.yml"), "utf8");
+		const readme = readFileSync(join(root, "README.md"), "utf8");
+		for (const name of names) {
+			expect(workflow, `${name} in deploy.yml`).toContain(`${name}: \${{ vars.${name} }}`);
+			expect(readme, `${name} in the README's Configuration table`).toMatch(new RegExp(`^\\| \`${name}\` \\|`, "m"));
+		}
+	});
+
+	it("retries notifications for the hour the README promises", () => {
+		// notify.ts backs off 1, 2, 4, 8, 16, then 30 minutes: six retries make about an hour.
+		expect(readFileSync(join(root, WORKERS.gateway, "cloudflare.config.ts"), "utf8")).toMatch(/deadLetterQueue: "secops-notifications-dlq", maxRetries: 6,/);
+	});
 });
 
 // ── Source rules ──────────────────────────────────────────────────────────

@@ -102,6 +102,9 @@ export function getCaseRow(db: D1Database, caseId: string): Promise<CaseRow | nu
 	return db.prepare(`SELECT * FROM cases WHERE id = ?`).bind(caseId).first<CaseRow>();
 }
 
+/** The start of the reason a case closes with when its Workflow instance was never created. */
+export const WORKFLOW_NOT_STARTED = "workflow could not start";
+
 export async function setWorkflowInstance(db: D1Database, caseId: string, instanceId: string, now: number): Promise<void> {
 	await db.prepare(`UPDATE cases SET workflow_instance_id = ?, updated_at = ? WHERE id = ?`).bind(instanceId, iso(now), caseId).run();
 }
@@ -548,7 +551,9 @@ export async function caseView(db: D1Database, caseId: string): Promise<CaseView
 		window: { start: row.window_start, end: row.window_end },
 		zeroWire: input.zeroWire ?? null,
 		alert: input.alert ?? null,
-		workflowInstanceId: row.workflow_instance_id,
+		// The instance ID is the case ID. A NULL means recording it failed after the instance
+		// started, unless the case closed because the instance was never created.
+		workflowInstanceId: row.workflow_instance_id ?? (row.outcome_reason?.startsWith(WORKFLOW_NOT_STARTED) ? null : row.id),
 		finding,
 		evidence: evidence.map(({ caseId: _caseId, ...item }) => item),
 		analyses,

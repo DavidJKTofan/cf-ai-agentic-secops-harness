@@ -13,6 +13,11 @@ name: Deploy
 
 on:
   workflow_dispatch:
+    inputs:
+      force:
+        description: "Pass --force to cf deploy: replace an active gradual deployment with this version at 100%, and upload even if the Worker was changed outside this repository"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -27,10 +32,10 @@ jobs:
     timeout-minutes: 20
     environment: production
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
           cache: npm
@@ -39,7 +44,7 @@ jobs:
       - run: npm test
       # The token and the SECOPS_* settings reach only this step: not npm ci's install
       # scripts, and not the tests, which use their own test bindings.
-      - run: npm run deploy
+      - run: npm run deploy -- ${{ inputs.force && '--force' || '' }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -47,11 +52,15 @@ jobs:
           SECOPS_ACCOUNT_ID: ${{ vars.SECOPS_ACCOUNT_ID }}
           SECOPS_BROKER_MODE: ${{ vars.SECOPS_BROKER_MODE }}
           SECOPS_MAX_CHANGES_PER_ZONE_PER_HOUR: ${{ vars.SECOPS_MAX_CHANGES_PER_ZONE_PER_HOUR }}
+          SECOPS_MAX_ACTIVE_RULES_PER_PHASE: ${{ vars.SECOPS_MAX_ACTIVE_RULES_PER_PHASE }}
           SECOPS_AI_GATEWAY_ID: ${{ vars.SECOPS_AI_GATEWAY_ID }}
           SECOPS_AI_MODEL: ${{ vars.SECOPS_AI_MODEL }}
           SECOPS_AI_REASONING_EFFORT: ${{ vars.SECOPS_AI_REASONING_EFFORT }}
           SECOPS_PROPOSALS_ENABLED: ${{ vars.SECOPS_PROPOSALS_ENABLED }}
           SECOPS_ALLOWED_TEMPLATES: ${{ vars.SECOPS_ALLOWED_TEMPLATES }}
+          SECOPS_T1_REQUESTS: ${{ vars.SECOPS_T1_REQUESTS }}
+          SECOPS_T1_PERIOD: ${{ vars.SECOPS_T1_PERIOD }}
+          SECOPS_T1_TIMEOUT: ${{ vars.SECOPS_T1_TIMEOUT }}
           SECOPS_OBSERVATION_WINDOW: ${{ vars.SECOPS_OBSERVATION_WINDOW }}
           SECOPS_APPROVAL_TIMEOUT: ${{ vars.SECOPS_APPROVAL_TIMEOUT }}
           SECOPS_PROMOTION_TIMEOUT: ${{ vars.SECOPS_PROMOTION_TIMEOUT }}

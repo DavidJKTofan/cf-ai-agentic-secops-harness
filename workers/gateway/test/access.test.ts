@@ -89,6 +89,22 @@ describe("Access token verification", () => {
 		}
 	});
 
+	it("fails closed on a certs response that is too large, not JSON or has no keys array", async () => {
+		const DAY = 86_400_000;
+		const base = Date.now() + 20 * DAY; // past any keys earlier tests cached, stale ones included
+		const token = await accessToken("bob@example.com", { claims: { exp: Math.floor((base + 3 * DAY) / 1000) } });
+		try {
+			network.use(http.get(CERTS_URL, () => HttpResponse.text("x".repeat(65 * 1024))));
+			expect(await identify(withToken(token), env, noCtx, base)).toEqual({ ok: false, reason: "could not load Access keys: certs endpoint response is over 65536 bytes" });
+			network.use(http.get(CERTS_URL, () => HttpResponse.text("<html>sign in</html>")));
+			expect(await identify(withToken(token), env, noCtx, base + DAY)).toEqual({ ok: false, reason: "could not load Access keys: certs endpoint did not return JSON" });
+			network.use(http.get(CERTS_URL, () => HttpResponse.json({ keys: {} })));
+			expect(await identify(withToken(token), env, noCtx, base + 2 * DAY)).toEqual({ ok: false, reason: "could not load Access keys: certs endpoint did not return a keys array" });
+		} finally {
+			network.use(certsHandler);
+		}
+	});
+
 	it("fails closed when Access is not configured", async () => {
 		const token = await accessToken("bob@example.com");
 		expect(await identify(withToken(token), { ...env, ACCESS_AUD: "" }, noCtx)).toEqual({ ok: false, reason: "ACCESS_AUD is not configured" });
