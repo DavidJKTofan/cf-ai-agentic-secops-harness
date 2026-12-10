@@ -54,7 +54,7 @@ flowchart TB
 Every case is one [Workflow](https://developers.cloudflare.com/workflows/) instance. Alert, Zero Wire and weekly cases run these stages; expiry cases (stage 9) skip the analysis. The numbers match [ARCHITECTURE.md](ARCHITECTURE.md#a-case-stage-by-stage).
 
 1. **Intake.** A Notifications webhook, an analyst's Zero Wire form or the weekly Cron opens a case. Repeated alerts fold into the open case.
-2. **Collect.** One step per source (security events, traffic baseline, rulesets, IP and ASN intel, Threat Events, the Zero Wire briefing from Radar's JSON Feed, and the managed rule IDs of the WAF rules the briefing names). Each item is redacted, stored once in R2 with its SHA-256, and indexed in D1 with a status: `match`, `no_match`, `absence_supported` or `not_checked`. `not_checked` never counts as "nothing found".
+2. **Collect.** One step per source (security events, traffic baseline, rulesets, IP and ASN intel, Threat Events, the Zero Wire briefing from Radar's JSON Feed, the managed rule IDs of the WAF rules the briefing names, and how often each of those rules matched). Each item is redacted, stored once in R2 with its SHA-256, and indexed in D1 with a status: `match`, `no_match`, `absence_supported` or `not_checked`. `not_checked` never counts as "nothing found".
 3. **Analyze.** Four specialists (traffic, configuration, intelligence, exposure) run in parallel, each a single JSON Mode model call with no tools. They see only evidence facts, delimited as untrusted data.
 4. **Validate.** Code, not a model, drops every claim that cites nothing, cites an unknown item, relies on `not_checked` evidence, or claims absence without `absence_supported` evidence. Template parameters must appear in the cited evidence, and those that must hold together (a host, a path and a fingerprint, say) in one row of it. A rate limit or custom rule (T1, T2) is dropped when at least half the security events for its host and path (and JA4) were let through by the zone's own rules (`skip`, `bypass` or `allow`): that traffic is the team's allowlist, not an attack. Synthesis is deterministic.
 5. **Propose and dry run.** The model may only pick a [rule template](#rule-templates) (T1–T4) and its parameters; code renders the rule, with a description prefix the broker enforces. T1, T2 and T3 start in Log, which records matches without blocking; T4, a false-positive exception, applies at once and logs what it skips. Templates that start in Log are skipped on zones that are not on an Enterprise plan (see [Requirements](#requirements)). The broker then sends the exact body with `?dry_run=true`. A failure ends the case without asking anyone.
@@ -86,8 +86,9 @@ A fresh deploy changes nothing:
 
 ```text
 ARCHITECTURE.md         how and why the harness works, with a code tour
+AGENTS.md               context and rules for coding agents changing this repository
 packages/shared/        @secops/shared: types, RPC contracts, the signed approval format, input formats, logger
-workers/cf-api/         secops-cf-api: the broker (read.ts, graphql.ts, policy.ts, write.ts, zone-lock.ts)
+workers/cf-api/         secops-cf-api: the broker (read.ts, graphql.ts, changes.ts, policy.ts, write.ts, zone-lock.ts)
 workers/orchestrator/   secops-orchestrator: workflow.ts, collect/, analyze/ (model.ts is the only model call),
                         validate.ts, propose/ (templates T1–T4), migrations/, LESSONS.md
 workers/gateway/        secops-gateway: access.ts, intake/ (webhook, Zero Wire, schedule), ui/ (no JavaScript)
@@ -212,11 +213,11 @@ Each template has three names:
 ### T3: Run one managed rule in Log, then Block
 
 - **Fits:** a rule of the Cloudflare Managed Ruleset that targets the attack (for example a CVE named in a Zero Wire briefing) does not block on your zone: its default action is Log, your deployment runs the whole ruleset (or a tag) in Log, it is not enabled, or the events show it only logging. Code works out what the rule does on the zone from your deployment's ruleset, tag and rule overrides (`onZone` in `ev-zero-wire-rules`).
-- **Rule:** a separate execute rule, owned by the harness, that runs the Cloudflare Managed Ruleset with every rule disabled except that one, with the action Log. It runs exactly where your own deployment runs the ruleset: it copies the expression of your enabled execute rules (joined with `or` when there are several), never "all requests". Your own deployment is not touched.
+- **Rule:** a separate execute rule, owned by the harness, that runs the Cloudflare Managed Ruleset with every rule disabled except that one, with the action Log. It runs exactly where your own deployment runs the ruleset: it copies the expression of your enabled execute rules (joined with `or` when there are several), and runs on all requests only when your own deployment does. Your own deployment is not touched.
 - **Log stage:** requests the managed rule matches are recorded. **Block stage:** the same rule blocks them.
 - **Refused when:**
   - the ruleset is not the Cloudflare Managed Ruleset. OWASP Core rules only add to an anomaly score, so one of them run alone never acts;
-  - the ruleset is not deployed on the zone, or the evidence does not list all its rules or the scope of your deployment;
+  - the ruleset is not deployed on the zone, or the evidence does not list every rule of the zone's managed rules phase or the expression of your deployment;
   - your deployment's rule override for that rule disables it or sets its action. That is your team's decision about that rule, and the case says to change it there. A ruleset-wide or tag override (the whole ruleset in Log, say) is not: T3 may run the rule, and its expected impact says the rest of your deployment stays as it is;
   - a harness rule already runs that managed rule.
 
@@ -251,17 +252,17 @@ Build variables (set when building; unset or empty means the default):
 | `SECOPS_MANAGED_ZONES` | broker | empty | Comma-separated zone IDs the harness may read and change |
 | `SECOPS_ACCOUNT_ID` | broker, gateway | empty | Needed for Intel and Threat Events reads. The gateway uses it only so dashboard links open this account directly instead of the account picker |
 | `SECOPS_BROKER_MODE` | broker | `read_only` | `read_only` → `dry_run` → `apply` |
-| `SECOPS_MAX_CHANGES_PER_ZONE_PER_HOUR` | broker | `3` | Change budget per zone; rollbacks are always allowed |
+| `SECOPS_MAX_CHANGES_PER_ZONE_PER_HOUR` | broker | `3` | Change budget per zone (at most 20); rollbacks are always allowed |
 | `SECOPS_MAX_ACTIVE_RULES_PER_PHASE` | broker | `10` | The most enabled harness rules one zone may hold in one phase (1–50). A new rule past it is refused until one is rolled back; promotions and rollbacks are always allowed. Keep it under your plan's quota (Business allows 5 rate limiting rules) |
 | `SECOPS_AI_GATEWAY_ID` | orchestrator | `secops` | AI Gateway for every model call |
 | `SECOPS_AI_MODEL` | orchestrator | `@cf/meta/llama-3.3-70b-instruct-fp8-fast` | Must support [JSON Mode](https://developers.cloudflare.com/workers-ai/features/json-mode/); reasoning models such as `@cf/deepseek-ai/deepseek-v4.1-flash-1017` and `@cf/zai-org/glm-5.3` work too |
 | `SECOPS_AI_REASONING_EFFORT` | orchestrator | empty | `reasoning_effort` for reasoning models, for example `low`; empty means the model's default (`high` for DeepSeek V4.1 Flash, `max` for GLM 5.3). Reasoning is spent from the 16,384-token output budget; an analysis rejected with "stopped at its output limit" means the effort is too high |
 | `SECOPS_PROPOSALS_ENABLED` | orchestrator | `false` | `false` means report only. `true` needs `SECOPS_APPROVERS` and `SECOPS_ALLOWED_TEMPLATES`: the deploy script refuses without them |
 | `SECOPS_ALLOWED_TEMPLATES` | orchestrator | empty | Comma-separated full template IDs, for example `T1_ratelimit_fingerprint_path`; see [Rule templates](#rule-templates). An unknown ID stops the deploy, and every case if it got past it |
-| `SECOPS_OBSERVATION_WINDOW` | orchestrator | `1 hour` | How long a rule runs in Log before the next decision |
+| `SECOPS_OBSERVATION_WINDOW` | orchestrator | `1 hour` | How long a rule runs in Log before the next decision. At most 7 days: the broker reads at most 7 days of matches |
 | `SECOPS_APPROVAL_TIMEOUT` | orchestrator | `24 hours` | No decision in time means no. At most 7 days: the broker keeps a dry run for 7 days |
 | `SECOPS_PROMOTION_TIMEOUT` | orchestrator | `72 hours` | No decision in time leaves the rule in Log. At most 7 days |
-| `SECOPS_RULE_TTL_DAYS` | orchestrator | `14` | After this, the daily check proposes disabling the rule |
+| `SECOPS_RULE_TTL_DAYS` | orchestrator | `14` | After this many days (1–90), the daily check proposes disabling the rule |
 | `SECOPS_T1_REQUESTS` | orchestrator | `30` | T1's threshold: requests per period, per fingerprint per data center (1–1000000) |
 | `SECOPS_T1_PERIOD` | orchestrator | `60` | T1's counting period in seconds; one of the [periods the API accepts](https://developers.cloudflare.com/waf/rate-limiting-rules/parameters/) (10, 15, 20, 30, 40, 45, 60, 90, 120, 180, 240, 300, 480, 600, 900, 1200, 1800, 2400, 3600, 65535, 86400; your plan may allow fewer, and the dry run refuses the rest) |
 | `SECOPS_T1_TIMEOUT` | orchestrator | `600` | How long T1 blocks a fingerprint once promoted, in seconds; same values as the period |
@@ -379,7 +380,7 @@ These depend on a real account and were not exercised by the offline tests. The 
 ## Operate
 
 - Follow one case across all three Workers in [Workers Logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/) by filtering on `caseId`. Each Workflow step's output is in the dashboard's Workflows view; every case page links to its instance.
-- The UI runs no JavaScript. The case list is searchable and filterable through its query string (bookmark a view such as `/cases?status=awaiting_decision`). A case page reloads itself every few seconds while the Workflow collects or analyzes, or applies a decision just recorded, and never while it waits for one. `/glossary` defines every evidence ID and status.
+- The UI runs no JavaScript. The case list is searchable and filterable through its query string (bookmark a view such as `/cases?status=awaiting_decision`), and reloads every 10 seconds while cases are in progress, unless you pause it. A case page reloads itself every few seconds while the Workflow collects or analyzes, or applies a decision just recorded, once a minute while its rule runs in Log, and never while it waits for a decision. `/glossary` defines every evidence ID and status.
 - Ship each Worker on its own with [gradual deployments](https://developers.cloudflare.com/workers/versions-and-deployments/gradual-deployments/). A later `npm run deploy` stops at a Worker that is mid-rollout rather than override the split; finish or roll back the rollout first, or pass `--force` to replace it.
 - Rotate the API tokens and `APPROVAL_KEY` before they expire, and review token permissions whenever the scope changes.
 - Whoever can deploy the broker controls what it does: deploy through reviewed CI with a token scoped to these Workers.

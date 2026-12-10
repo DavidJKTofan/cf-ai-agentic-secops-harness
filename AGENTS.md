@@ -1,0 +1,80 @@
+# AGENTS.md
+
+Context for coding agents working on this repository. Read [ARCHITECTURE.md](ARCHITECTURE.md) for the design and a code tour, and the [README](README.md) for setup, configuration and rollout. When code and docs disagree, the code wins: fix the docs in the same change.
+
+## What this is
+
+A harness that lets AI models help a security team triage WAF alerts and propose rule changes, without being able to change anything on its own. Three Workers split by privilege, in one npm workspace:
+
+- `workers/gateway` (`secops-gateway`): public behind Access. Intake, UI, signs decisions, Cron Triggers, notification consumer.
+- `workers/orchestrator` (`secops-orchestrator`): private, no secrets. Cases RPC, the `SecOpsCase` Workflow, D1, R2, Workers AI.
+- `workers/cf-api` (`secops-cf-api`): private broker. The only Worker with Cloudflare API tokens, and the `ZoneChangeLock` Durable Object.
+- `packages/shared` (`@secops/shared`): types, RPC contracts, the signed approval format. The only code the Workers share.
+
+## Commands
+
+```bash
+npm ci
+npm run check          # typecheck, lint (type-aware oxlint), tests: run before you finish
+npm run dev            # all three Workers locally; gateway on http://localhost:5173
+npm run deploy:dry-run # builds and checks every Worker; uploads nothing
+```
+
+The project uses the [`cf` CLI](https://developers.cloudflare.com/cf/) and a `cloudflare.config.ts` per Worker, not Wrangler. `npm run types` generates each Worker's `Env` (`cf workers types`): never write `Env` by hand. Wrangler is used only where `cf` has no command yet (D1 export).
+
+## Invariants
+
+`test/architecture` enforces most of these against the built configuration. Never weaken a test to make a change pass.
+
+- **The privilege split.** Only the broker holds API tokens. The orchestrator has no secrets, no routes and no direct network access. The gateway binds only to the orchestrator, the orchestrator only to the broker. No Worker imports another Worker's code.
+- **The model is one function.** [`analyze/model.ts`](workers/orchestrator/src/analyze/model.ts) is the only model call: JSON Mode, no tools. Prompts hold evidence facts only, never `env`, tokens, emails or raw responses.
+- **Models never write rules.** A new kind of change is a template in `propose/templates/`, its parameters in `catalog.ts`, and the keys it needs in the broker's `policy.ts`. Code renders every expression.
+- **One write path.** [`write.ts`](workers/cf-api/src/write.ts) sends every write: POST or PATCH, never PUT or DELETE, only harness rules, only with a valid signed approval for the exact request, after a matching dry run.
+- **`not_checked` is not `no_match`.** A source that could not be read is recorded as `not_checked` with the reason, never dropped.
+- **Defaults fail closed.** A new setting defaults to the safe value, is read from a `SECOPS_*` build variable, appears in the README's Configuration table and is passed through `.github/workflows/deploy.yml` (a test checks both).
+- **RPC contracts stay compatible.** [`contracts.ts`](packages/shared/src/contracts.ts) crosses service bindings, and the Workers deploy one at a time (broker, orchestrator, gateway). Add optional fields; never rename or remove one in the same deploy.
+- **No secrets in the repository.** Secrets go in with `npx cf workers secrets update`. `.env*` and `.dev.vars` stay untracked; only the `.example` files are committed.
+
+## Cloudflare best practices, as they apply here
+
+**[Workers](https://developers.cloudflare.com/workers/best-practices/)**
+
+- Talk between Workers over service-binding RPC, never public HTTP.
+- Await every promise, or hand it to `ctx.waitUntil()`. Lint fails on floating promises.
+- Cap every body before reading it (`readTextCapped` in `@secops/shared`), and give every `fetch` a timeout.
+- Keep no request state in module globals: isolates are reused across requests.
+- Use `crypto.randomUUID()` for IDs, and compare secrets with `crypto.subtle.timingSafeEqual()` over SHA-256 hashes (see `secretMatches` in `intake/webhook.ts`).
+- Log with `log` from `@secops/shared`: structured JSON with `caseId`, never a token, Access JWT or webhook URL.
+
+**[Workflows](https://developers.cloudflare.com/workflows/build/rules-of-workflows/)** ([`workflow.ts`](workers/orchestrator/src/workflow.ts) orders the stages; the work is in `case-steps.ts`, `collect/`, `analyze/` and `propose/`)
+
+- Put every side effect inside `step.do`. Code outside steps can run more than once.
+- Make every step idempotent: deterministic IDs, `ON CONFLICT DO NOTHING`, write-once R2 (`If-None-Match: *`).
+- Name steps deterministically: no `Date.now()` or random values in names. Read the clock inside a step.
+- Build state only from step return values; never mutate `event.payload`. Settings are read once, in the first step.
+- Keep step results small (1 MiB at most): store evidence in R2 and D1 and return references.
+- Never nest `step.sleep` or `step.waitForEvent` inside `step.do`. Keep step timeouts at 30 minutes or less; wait longer with `waitForEvent`.
+- The instance ID is the case ID, and D1 records it.
+
+**Durable Objects** ([rules](https://developers.cloudflare.com/durable-objects/best-practices/rules-of-durable-objects/), [architecture guidance](https://developers.cloudflare.com/durable-objects/best-practices/architecture-guidance/); [`zone-lock.ts`](workers/cf-api/src/zone-lock.ts))
+
+- One object per zone, the atom of coordination, addressed with `getByName("zone:<zoneId>")`. Never route all zones through one object.
+- SQLite storage. Schema migrations run in the constructor inside `blockConcurrencyWhile()` and are tracked in `_schema_migrations` (`PRAGMA user_version` is not supported). Never call `blockConcurrencyWhile()` per request.
+- Keep methods synchronous over `ctx.storage.sql`, so each call is one atomic turn; group related writes with `transactionSync()`. The object never calls out: the broker Worker does the `fetch`.
+- The zone lock is a lease with a TTL and a per-call token: a timed-out attempt and its retry can never both hold it. Keep it that way.
+- A new or renamed class needs an `exports` entry; deleting a class deletes its data.
+
+**[D1](https://developers.cloudflare.com/d1/best-practices/import-export-data/)**
+
+- Change the schema only with a new numbered file in `workers/orchestrator/migrations/` (`NNNN_name.sql`); never edit one that has shipped. `scripts/d1-migrate.mjs` applies them locally and on deploy.
+- Writes that must land together go in one `db.batch()`, which D1 runs as a transaction.
+- `cf` has no D1 export: use `wrangler d1 export --remote`. A running export blocks other queries, and virtual tables (FTS5) cannot be exported.
+- To restore an export, remove `BEGIN TRANSACTION` and `COMMIT`, keep each statement under 100,000 bytes, and import in foreign-key order (or set `PRAGMA defer_foreign_keys = true`).
+
+## Tests
+
+Tests run offline in workerd through the [Workers Vitest integration](https://developers.cloudflare.com/workers/testing/vitest-integration/), with each Worker's real `cloudflare.config.ts`: the broker against MSW, the orchestrator against a fake broker over its real service binding, the Workflow through `introspectWorkflow`. Add or update a test with every behavior change. The README's Testing table cites tests by name: keep the names in step.
+
+## Writing docs
+
+Short, plain sentences. Name the file, setting or evidence ID exactly. Say what the harness does, not what it might do. Update the README and ARCHITECTURE.md with the code they describe.

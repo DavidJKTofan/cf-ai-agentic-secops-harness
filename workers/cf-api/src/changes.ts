@@ -82,8 +82,9 @@ export async function dryRunChange(deps: ChangeDeps, change: RuleChange): Promis
 
 /**
  * Applies an approved change:
- * policy → approval binding → retry check → mode → expiry → dry-run record →
- * lock → retry check again → budget → ownership → drift → write → record → release.
+ * mode → policy → approval binding → retry check → expiry → dry-run record →
+ * (dry_run mode: rehearse, stop) → lock → retry check again → budget → ownership →
+ * rule cap → drift → write → record → release.
  *
  * In dry_run mode it stops before the lock and returns `rehearsal: true`: the signed
  * approval, its binding to this exact request, its expiry, the dry-run record and the

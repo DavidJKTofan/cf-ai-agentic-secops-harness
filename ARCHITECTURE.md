@@ -56,7 +56,7 @@ The [Agents SDK](https://developers.cloudflare.com/agents/) runs each agent as a
 | A prompt injection can | Produce a wrong answer, which validation drops | Steer which tools the model calls |
 | Re-running a case | Uses the same evidence package | May collect different evidence |
 | Deleting a case | One path removes everything (R2 and D1) | Pi cannot delete a conversation yet |
-| Maturity | Workflows, D1 and R2 are generally available | Pi Durable and Think are experimental; Pi upgrades are one-way |
+| Maturity | Workflows, D1 and R2 are generally available | Pi has no approval step for tool calls yet, and its upgrades are one-way; Think is experimental |
 | Privilege split | The orchestrator has no routes | A chat agent needs a route |
 
 Maturity as of December 2026; check the [Pi](https://developers.cloudflare.com/agents/harnesses/pi/) and [Think](https://developers.cloudflare.com/agents/harnesses/think/) pages for the current state.
@@ -189,8 +189,8 @@ One step per collector ([`collect/`](workers/orchestrator/src/collect/)). Each c
 
 | Evidence ID | Source | What | Triggers |
 |---|---|---|---|
-| `ev-security-events` | GraphQL `firewallEventsAdaptiveGroups` | The window's true total, and the top values per dimension (action, source, rule, IP, ASN, country, host, path, JA4), in one aliased query | All |
-| `ev-security-events-joint` | The same query | The top combinations seen together: host, path, JA4 and action; host, path, rule and action. Template parameters must come from one row, and the actions show traffic the zone's own rules skip | All |
+| `ev-security-events` | GraphQL `firewallEventsAdaptiveGroups` | The window's true total, and the top values per dimension (action, source, rule, IP, ASN, country, host, path, JA4), in one aliased query | All but expiry |
+| `ev-security-events-joint` | The same query | The top combinations seen together: host, path, JA4 and action; host, path, rule and action. Template parameters must come from one row, and the actions show traffic the zone's own rules skip | All but expiry |
 | `ev-traffic-baseline` | GraphQL `httpRequestsAdaptiveGroups` | Normal traffic to compare against: seven days of eyeball requests, the true total from an ungrouped aggregate, and the top 100 path-and-status groups (status classes, top paths), in one aliased query | All but expiry |
 | `ev-rules-custom`, `ev-rules-ratelimit`, `ev-rules-managed` | Rulesets API | Each phase's entry point ruleset, its version and which rules the harness owns | All |
 | `ev-intel-ip-N`, `ev-intel-asn-N` | Intel API | Context for the top three IPs and ASNs in the security events, looked up in parallel | All but expiry |
@@ -243,9 +243,9 @@ The orchestrator checks the decision against the pending proposal (case, proposa
 
 ### 7. Apply in Log
 
-[`applyChange`](workers/cf-api/src/changes.ts) runs in this order: policy (managed zone, phase, allowed keys, canonical JSON, prefix, `ref`) → approval signature and binding to this exact request → retry check → approval expiry → this request passed a dry run → mode → per-zone lock → retry check again → hourly change budget (rollbacks are exempt) → ownership and PATCH shape → drift → write → record → release.
+[`applyChange`](workers/cf-api/src/changes.ts) runs in this order: mode (`read_only` refuses) → policy (managed zone, phase, allowed keys, canonical JSON, prefix, `ref`) → approval signature and binding to this exact request → retry check → approval expiry → this request passed a dry run → `dry_run` mode rehearses and stops here → per-zone lock → retry check again → hourly change budget (rollbacks are exempt) → ownership and PATCH shape → rule cap → drift → write → record → release.
 
-- **Rehearsal.** In `dry_run` mode every check up to the dry run runs, then ownership, PATCH shape and drift against the live rule, and the broker returns `rehearsal` without taking the lock or writing. The case closes as `no_action`. This proves the signing key and the request binding work end to end before `apply` is turned on.
+- **Rehearsal.** In `dry_run` mode every check up to the dry run runs, then ownership, PATCH shape, the rule cap and drift against the live rule, and the broker returns `rehearsal` without taking the lock or writing. The case closes as `no_action`. This proves the signing key and the request binding work end to end before `apply` is turned on.
 - **Lock.** `ZoneChangeLock` is one SQLite-backed Durable Object per zone. Each attempt takes it with its own token (the case ID and a random nonce) and releases only that token, so a timed-out step and its retry cannot both hold it. It lasts at most five minutes; another attempt gets `E_BUSY` and its step retries with backoff.
 - **Rule cap.** A new rule is refused once the phase already holds `MAX_ACTIVE_RULES_PER_PHASE` enabled harness rules (10 by default, 50 at most), checked on dry run, rehearsal and apply. Plans cap rules per phase, and the team's own rules need the room. Promotion and rollback change an existing rule and are never refused by it.
 - **PATCH shape.** A PATCH may change only what its stage needs. Promotion: the action from Log to Block or Managed Challenge (or a T3 override's action from Log to Block), with the expression, rate limit, logging, description and other action parameters unchanged. Rollback: `enabled: false`, the same action, and the case noted at the end of the description. A PATCH identical to the live rule passes, so a retried write can be recorded.
@@ -307,16 +307,24 @@ packages/shared/src/
   formats.ts            input formats: zone IDs, JA4, paths, Zero Wire URLs
   body.ts               byte-capped streaming reads
   notify.ts             notification events, the queue name, the one-line message text
+  errors.ts             broker error codes, and which of them a Workflow step retries
+  log.ts                structured JSON logs, with the case ID on every line
+  duration.ts           Workflow durations ("1 hour") read from variables
+  case-list.ts          the case-list query, checked where it enters and where it is used
 workers/gateway/src/
   index.ts              router
   access.ts             verifies the Access token (RS256) and reads the identity
+  security-headers.ts   the Content Security Policy and other headers on every response
+  cases-client.ts       the CASES service binding, typed by CasesRpc
   intake/webhook.ts     the Notifications webhook, alert-payload.ts parses it
   intake/zero-wire.ts   the analyst form
   intake/schedule.ts    the weekly and daily Cron Triggers
   notify.ts             the notification queue consumer: posts to NOTIFY_WEBHOOK_URL
   ui/                   server-rendered HTML, no JavaScript; approvals.ts signs decisions, delete.ts deletes cases,
                         cases.ts (search, filters, paging), case-detail.ts (outcome, next steps, live
-                        progress), links.ts (dashboard and docs links), glossary.ts
+                        progress), next-steps.ts (what to do now, written by code), diff.ts (the rule
+                        before and after), html.ts (escapes by default), links.ts (dashboard and docs
+                        links), glossary.ts
 workers/orchestrator/src/
   index.ts              Cases RPC: openCase, getCase, listCases, getEvidence, decide, openExpiryCases, reconcileOpenCases,
                         previewDeletion, deleteCase, purgeOldCases
@@ -334,8 +342,11 @@ workers/orchestrator/src/
   catalog.ts            which parameters each template takes and how each is checked
   propose/              template choice, rendering, promotion and rollback
   cases.ts              D1 access
+  broker.ts             the CF_API service binding, typed by BrokerRpc
 workers/cf-api/src/
   index.ts              Broker RPC: reads, dryRun, apply; every call logged
+  settings.ts           broker settings; every invalid value fails closed
+  http.ts               the one HTTP helper for api.cloudflare.com: timeouts, size cap, retryable errors
   read.ts               fixed, validated reads; graphql.ts holds the queries
   changes.ts            dryRun and apply, in order
   policy.ts             managed zones, phases, allowed keys, ownership, approvals, drift
@@ -358,7 +369,7 @@ To read the code in the order a case runs it: [`intake/webhook.ts`](workers/gate
 - **The broker owns the API budget.** The Cloudflare API allows [1,200 requests per five minutes per user](https://developers.cloudflare.com/fundamentals/api/reference/limits/). Security events are one GraphQL request per case. HTTP 429 and 5xx become retryable errors, and Workflow retries back off exponentially.
 - **Reads are bounded.** Windows are at most 7 days, API responses at most 4 MiB, read as a stream with the limit enforced while reading.
 - **Changes serialize per zone, not globally.** Each zone has its own Durable Object.
-- **The case list stays fast as it grows.** It is keyset-paged on `(created_at, id)` in both directions, never by offset; status, zone and trigger filters have their own indexes; and the match count stops at 10,000, so a list view never counts an unbounded table. Free-text search matches case and zone ID prefixes and any part of the reference or the opener; past a few hundred thousand cases, move it to an FTS5 table.
+- **The case list stays fast as it grows.** It is keyset-paged on `(created_at, id)` in both directions, never by offset; status, zone and trigger filters have their own indexes; and the match count stops at 10,000, so a list view never counts an unbounded table. Free-text search matches case and zone ID prefixes and any part of the reference or the opener; past a few hundred thousand cases, move it to an FTS5 table. A D1 export [cannot include virtual tables](https://developers.cloudflare.com/d1/best-practices/import-export-data/) such as FTS5, so the backup in the README would then need to drop the table before an export and rebuild it after.
 
 **Debugging**
 
