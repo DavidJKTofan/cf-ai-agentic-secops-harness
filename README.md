@@ -29,7 +29,7 @@ flowchart TB
     A["Approver<br/>via Access"]
 
     G["<b>secops-gateway</b><br/>public, behind Access<br/>intake · UI · signs decisions<br/>upkeep · notifications"]
-    W["<b>secops-orchestrator</b><br/>private, no secrets<br/>Cases RPC · SecOpsCase Workflow"]
+    W["<b>secops-orchestrator</b><br/>private, no secrets<br/><b>the only Worker that calls AI</b><br/>Cases RPC · SecOpsCase Workflow"]
     B["<b>secops-cf-api</b><br/>private, holds the tokens<br/>read · dry run · apply"]
     L[("ZoneChangeLock<br/>Durable Object")]
     Q[["Queue<br/>secops-notifications"]]
@@ -45,7 +45,7 @@ flowchart TB
     B --> API["Cloudflare API"]
     W --> D1[("D1: cases, proposals,<br/>approvals, audit")]
     W --> R2[("R2: evidence,<br/>written once")]
-    W --> AI["Workers AI<br/>via AI Gateway"]
+    W -- "evidence facts in,<br/>claims out" --> AI["Workers AI<br/>via AI Gateway"]
     W -- "decision needed,<br/>case failed" --> Q
     Q --> G
     G --> CH
@@ -55,7 +55,7 @@ Every case is one [Workflow](https://developers.cloudflare.com/workflows/) insta
 
 1. **Intake.** A Notifications webhook, an analyst's Zero Wire form or the weekly Cron opens a case. Repeated alerts fold into the open case.
 2. **Collect.** One step per source (security events, traffic baseline, rulesets, IP and ASN intel, Threat Events, the Zero Wire briefing from Radar's JSON Feed, the managed rule IDs of the WAF rules the briefing names, and how often each of those rules matched). Each item is redacted, stored once in R2 with its SHA-256, and indexed in D1 with a status: `match`, `no_match`, `absence_supported` or `not_checked`. `not_checked` never counts as "nothing found".
-3. **Analyze.** Four specialists (traffic, configuration, intelligence, exposure) run in parallel, each a single JSON Mode model call with no tools. They see only evidence facts, delimited as untrusted data.
+3. **Analyze.** Four specialists (traffic, configuration, intelligence, exposure) run in parallel in the orchestrator, each a single JSON Mode model call with no tools. They see only the case context and evidence facts, delimited as untrusted data: see [What the AI models see](#what-the-ai-models-see).
 4. **Validate.** Code, not a model, drops every claim that cites nothing, cites an unknown item, relies on `not_checked` evidence, or claims absence without `absence_supported` evidence. Template parameters must appear in the cited evidence, and those that must hold together (a host, a path and a fingerprint, say) in one row of it. A rate limit or custom rule (T1, T2) is dropped when at least half the security events for its host and path (and JA4) were let through by the zone's own rules (`skip`, `bypass` or `allow`): that traffic is the team's allowlist, not an attack. Synthesis is deterministic.
 5. **Propose and dry run.** The model may only pick a [rule template](#rule-templates) (T1–T4) and its parameters; code renders the rule, with a description prefix the broker enforces. T1, T2 and T3 start in Log, which records matches without blocking; T4, a false-positive exception, applies at once and logs what it skips. Templates that start in Log are skipped on zones that are not on an Enterprise plan (see [Requirements](#requirements)). The broker then sends the exact body with `?dry_run=true`. A failure ends the case without asking anyone.
 6. **Approve.** A person reviews the evidence, the exact request and a diff in the gateway UI. The gateway signs the decision with `APPROVAL_KEY`, and approvers hear about it in their chat.
@@ -68,10 +68,31 @@ Every case is one [Workflow](https://developers.cloudflare.com/workflows/) insta
 | Worker | Reachable from | Holds | Can |
 |---|---|---|---|
 | `secops-gateway` | The internet, through one hostname behind [Access](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/) (only the webhook path is excluded) | `WEBHOOK_SECRET`, `APPROVAL_KEY`, `ADMINS`, `NOTIFY_WEBHOOK_URL` | Open cases, show them, sign decisions, let admins delete closed cases, run the Cron Triggers, and post notifications to the approvers' chat. Binds only to the orchestrator. |
-| `secops-orchestrator` | The gateway's service binding only | Nothing secret | Run the Workflow, store evidence in R2 and D1, call models through AI Gateway, call the broker, and queue notifications for the gateway. No direct network access. |
+| `secops-orchestrator` | The gateway's service binding only | Nothing secret | **The only Worker that calls AI models, so the only one that decides what data they see.** Run the Workflow, store evidence in R2 and D1, call models through AI Gateway, call the broker, and queue notifications for the gateway. No direct network access. |
 | `secops-cf-api` | The orchestrator's service binding only | `CF_READ_TOKEN`, `CF_WRITE_TOKEN`, `APPROVAL_KEY` | Fixed, validated reads. Writes only harness-owned rules (POST or PATCH, never PUT or DELETE), only with a valid signed approval, one at a time per zone, after a matching dry run, within an hourly budget and a cap on active rules. |
 
 `test/architecture` checks this split against the configuration `cf build` produces, so a change that crosses a boundary fails CI.
+
+## What the AI models see
+
+> [!IMPORTANT]
+> `secops-orchestrator` is the only Worker that sends data to an AI model. The gateway and the broker have no AI binding and never call one. Inside the orchestrator, one file, [`analyze/model.ts`](workers/orchestrator/src/analyze/model.ts), makes every model call, through AI Gateway, with no tools.
+
+Each specialist call sends:
+
+- **Fixed instructions:** the specialist's role, the rules for claims, the output schema and the templates it may recommend.
+- **Lessons:** [`LESSONS.md`](workers/orchestrator/LESSONS.md), up to 8,000 characters.
+- **Case context:** the case ID, trigger, zone ID and time window, and the CVE ID (Zero Wire cases) or the alert's name (alert cases).
+- **Evidence facts** from that specialist's sources only: each item's ID, source, status and redacted summary. The summaries are your zone's data in compact form: client IP addresses, ASNs and countries, hostnames, request paths, status classes, JA4 fingerprints, WAF rule IDs and descriptions (with the expressions of harness rules and of your managed ruleset deployments), IP and ASN intel, Threat Events and the Zero Wire briefing.
+
+Never sent: API tokens or any other secret (the orchestrator holds none), `env`, request headers, raw API responses (kept in R2), who opened or decided a case, notes, the alert's free text and data, and the evidence collected after a rule is deployed. Redaction removes credential-shaped values (tokens, JWTs, keys, passwords) before anything is stored or sent; it keeps IP addresses, hostnames and paths, because they are the evidence.
+
+Copies of what the models saw and answered:
+
+- AI Gateway logs every prompt and response. Set its [log retention](https://developers.cloudflare.com/ai-gateway/observability/logging/), or turn logging off.
+- The raw answers are stored in R2 under `cases/<caseId>/v1/analyses/`, the validated analyses in D1, and each answer as its Workflow step's output for 30 days. Deleting a case removes the R2 and D1 copies.
+
+`SECOPS_AI_MODEL` picks the model; check that model's data handling on its [Workers AI model page](https://developers.cloudflare.com/workers-ai/models/). [ARCHITECTURE.md](ARCHITECTURE.md#what-the-model-sees) shows each message and how to change what a model sees.
 
 ## Safe defaults
 

@@ -48,7 +48,7 @@ export interface ZeroWireInput {
 export interface AlertInput {
 	/** Alert name or type as delivered by Notifications. */
 	name: string;
-	/** Free text from the alert, summarized for models. */
+	/** Free text from the alert. Shown to people on the case page; never sent to a model. */
 	text?: string;
 	/** `alert_type`, for example `clickhouse_alert_fw_ent_anomaly`. */
 	type?: string;

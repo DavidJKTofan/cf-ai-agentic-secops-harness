@@ -7,7 +7,7 @@ Context for coding agents working on this repository. Read [ARCHITECTURE.md](ARC
 A harness that lets AI models help a security team triage WAF alerts and propose rule changes, without being able to change anything on its own. Three Workers split by privilege, in one npm workspace:
 
 - `workers/gateway` (`secops-gateway`): public behind Access. Intake, UI, signs decisions, Cron Triggers, notification consumer.
-- `workers/orchestrator` (`secops-orchestrator`): private, no secrets. Cases RPC, the `SecOpsCase` Workflow, D1, R2, Workers AI.
+- `workers/orchestrator` (`secops-orchestrator`): private, no secrets. **The only Worker that calls AI models, so the only one that exposes data to them.** Cases RPC, the `SecOpsCase` Workflow, D1, R2, Workers AI.
 - `workers/cf-api` (`secops-cf-api`): private broker. The only Worker with Cloudflare API tokens, and the `ZoneChangeLock` Durable Object.
 - `packages/shared` (`@secops/shared`): types, RPC contracts, the signed approval format. The only code the Workers share.
 
@@ -27,7 +27,8 @@ The project uses the [`cf` CLI](https://developers.cloudflare.com/cf/) and a `cl
 `test/architecture` enforces most of these against the built configuration. Never weaken a test to make a change pass.
 
 - **The privilege split.** Only the broker holds API tokens. The orchestrator has no secrets, no routes and no direct network access. The gateway binds only to the orchestrator, the orchestrator only to the broker. No Worker imports another Worker's code.
-- **The model is one function.** [`analyze/model.ts`](workers/orchestrator/src/analyze/model.ts) is the only model call: JSON Mode, no tools. Prompts hold evidence facts only, never `env`, tokens, emails or raw responses.
+- **Only the orchestrator talks to AI.** It alone has the `AI` binding, and [`analyze/model.ts`](workers/orchestrator/src/analyze/model.ts) is its only model call: JSON Mode through AI Gateway, no tools. Never give the gateway or the broker an `AI` binding.
+- **Prompts hold the case context and evidence facts only** (ID, source, status, redacted summary), never `env`, tokens, emails, notes or raw responses. A new evidence source, summary field or context field is new data sent to a model and logged by AI Gateway: add only what a claim needs, and update [What the model sees](ARCHITECTURE.md#what-the-model-sees) and `orchestrator/test/model.test.ts` with it.
 - **Models never write rules.** A new kind of change is a template in `propose/templates/`, its parameters in `catalog.ts`, and the keys it needs in the broker's `policy.ts`. Code renders every expression.
 - **One write path.** [`write.ts`](workers/cf-api/src/write.ts) sends every write: POST or PATCH, never PUT or DELETE, only harness rules, only with a valid signed approval for the exact request, after a matching dry run.
 - **`not_checked` is not `no_match`.** A source that could not be read is recorded as `not_checked` with the reason, never dropped.

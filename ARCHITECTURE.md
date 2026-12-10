@@ -9,6 +9,7 @@ For setup, configuration and rollout, see the [README](README.md).
 - [Why not the Agents SDK](#why-not-the-agents-sdk)
 - [Reference architecture](#reference-architecture)
 - [Why the model never sees a secret](#why-the-model-never-sees-a-secret)
+- [What the model sees](#what-the-model-sees)
 - [A case, stage by stage](#a-case-stage-by-stage)
 - [Rule templates](#rule-templates)
 - [Where the data lives](#where-the-data-lives)
@@ -72,7 +73,7 @@ Maturity as of December 2026; check the [Pi](https://developers.cloudflare.com/a
 
 ## Reference architecture
 
-Three Workers, split by privilege. Only one of them can reach the Cloudflare API, and it is not the one that calls the model.
+Three Workers, split by privilege. Only one of them can reach the Cloudflare API, and it is not the one that calls the model. Only `secops-orchestrator` calls a model, so it alone decides what data a model sees.
 
 ```mermaid
 ---
@@ -93,7 +94,7 @@ flowchart TB
         NC["notification consumer"]
     end
 
-    subgraph orch["secops-orchestrator · private · no secrets"]
+    subgraph orch["secops-orchestrator · private · no secrets · the only Worker that calls AI"]
         R["Cases RPC<br/>open · read · decide<br/>delete · upkeep"]
         W["SecOpsCase Workflow<br/>2 collect<br/>3 analyze<br/>4 validate<br/>5 propose + dry run<br/>6 wait for signed approval<br/>7 apply in Log<br/>8 observe, then promote<br/>or roll back<br/>9 expiry cases: roll back"]
     end
@@ -123,7 +124,7 @@ flowchart TB
     R -- "starts a case,<br/>passes decisions" --> W
     R --- D1
     R --- R2
-    W <-- "3 analyze" --> AI
+    W <-- "3 analyze<br/>evidence facts in,<br/>claims out" --> AI
     W --- D1
     W --- R2
     W -- "decision needed,<br/>case failed, rehearsed" --> Q
@@ -146,7 +147,7 @@ The numbers are the stages in [A case, stage by stage](#a-case-stage-by-stage).
 | Component | Role | Secrets |
 |---|---|---|
 | `secops-gateway` ([Worker](https://developers.cloudflare.com/workers/), public) | Receives alerts by webhook, Zero Wire submissions and Cron Triggers. Serves the UI behind [Access](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/), verifies the Access token itself and takes the approver from it, never from a form field. Signs each decision. Lets admins delete closed cases. Runs the daily upkeep. Binds only to the orchestrator. Consumes the notification queue and posts each message to the approvers' webhook | `WEBHOOK_SECRET`, `APPROVAL_KEY`, `ADMINS`, `NOTIFY_WEBHOOK_URL` |
-| `secops-orchestrator` (Worker, private) | Answers the gateway's Cases RPC: open, read, decide, delete and upkeep. Runs each case as a [Workflow](https://developers.cloudflare.com/workflows/) instance and waits for decisions with [`step.waitForEvent`](https://developers.cloudflare.com/workflows/build/events-and-parameters/). Stores evidence, calls the model, calls the broker. Has no `fetch` to the Internet. Produces notifications onto a [Queue](https://developers.cloudflare.com/queues/) it cannot read, so the webhook URL stays with the gateway | None |
+| `secops-orchestrator` (Worker, private) | **The only Worker that calls a model, and so the only one that exposes data to one** (see [What the model sees](#what-the-model-sees)). Answers the gateway's Cases RPC: open, read, decide, delete and upkeep. Runs each case as a [Workflow](https://developers.cloudflare.com/workflows/) instance and waits for decisions with [`step.waitForEvent`](https://developers.cloudflare.com/workflows/build/events-and-parameters/). Stores evidence, calls the model, calls the broker. Has no `fetch` to the Internet. Produces notifications onto a [Queue](https://developers.cloudflare.com/queues/) it cannot read, so the webhook URL stays with the gateway | None |
 | `secops-cf-api` (Worker, private) | The only path to the Cloudflare API. Fixed read methods, a dry run and `apply()` over [RPC](https://developers.cloudflare.com/workers/runtime-apis/rpc/). Checks policy and approvals, and keeps one [Durable Object](https://developers.cloudflare.com/durable-objects/) per zone | `CF_READ_TOKEN`, `CF_WRITE_TOKEN`, `APPROVAL_KEY` |
 | [R2](https://developers.cloudflare.com/r2/) | Redacted raw responses, model outputs and package manifests, written once | – |
 | [D1](https://developers.cloudflare.com/d1/) | Cases, the evidence index, analyses, proposals, approvals and the audit trail | – |
@@ -161,11 +162,37 @@ The orchestrator and the broker have no routes or custom domains, and both set `
 
 1. **The tokens live in another Worker.** Cloudflare API tokens are secrets of the broker only. The orchestrator, where every model call happens, has no secret bindings, so its environment holds nothing to leak.
 2. **The model has no tools.** One file, [`analyze/model.ts`](workers/orchestrator/src/analyze/model.ts), calls a model. Text goes in, JSON comes out, with no function calling, no `fetch` and no MCP. A successful prompt injection can only produce a wrong answer, and validation drops wrong answers.
-3. **Prompts contain evidence, nothing else.** The model sees each item's ID, source, status and redacted summary ([`toFacts`](workers/orchestrator/src/evidence-store.ts)), never `env`, headers or the raw response. The case context it gets ([`caseContext`](workers/orchestrator/src/analyze/index.ts)) is the case ID, trigger, zone ID, window and CVE ID or alert name: never who opened the case, and never the alert's free text. A test pins this. [`redact.ts`](workers/orchestrator/src/redact.ts) strips credential-shaped values before anything is stored. AI Gateway logs every prompt, which is one more reason a prompt must never hold a secret.
+3. **Prompts contain evidence, nothing else.** The model sees each item's ID, source, status and redacted summary ([`runSpecialist`](workers/orchestrator/src/analyze/index.ts)), never `env`, headers or the raw response. The case context it gets ([`caseContext`](workers/orchestrator/src/analyze/index.ts)) is the case ID, trigger, zone ID, window and CVE ID or alert name: never who opened the case, and never the alert's free text. A test pins this. [`redact.ts`](workers/orchestrator/src/redact.ts) strips credential-shaped values before anything is stored. AI Gateway logs every prompt, which is one more reason a prompt must never hold a secret.
 4. **The answer is data, not commands.** [`validate.ts`](workers/orchestrator/src/validate.ts) parses the output against a schema, checks every citation and allow-lists every classification. The model may suggest a template, but code checks each parameter against the cited evidence and renders the rule.
 5. **Every write needs a human signature.** The gateway signs each decision with HMAC-SHA256. The signature covers the case, the proposal, the stage, the decision, the approver, an expiry and the SHA-256 of the exact request the engineer reviewed. The broker verifies it and recomputes the hash before it writes. The orchestrator never holds the key, so it can neither forge an approval nor change a request after approval.
 
 > **What the split does not cover.** Anyone who can deploy the broker controls what it does. Treat deploy rights like production access: code review, a CI token scoped to these three Workers, and alerts on Workers changes in the [audit logs](https://developers.cloudflare.com/fundamentals/account/account-security/audit-logs/).
+
+## What the model sees
+
+`secops-orchestrator` is the only Worker that sends data to a model. It is the only Worker with an `AI` binding (`test/architecture`: "gives only the orchestrator storage and models"), and inside it one file, [`analyze/model.ts`](workers/orchestrator/src/analyze/model.ts), makes every call ("calls a model in exactly one place"): `env.AI.run()` through AI Gateway, with JSON Mode, temperature 0 and no tools. The gateway and the broker never call a model. What a model answers reaches them only as claims that passed validation in code.
+
+Each specialist call is two messages, built by [`buildMessages`](workers/orchestrator/src/analyze/model.ts):
+
+| Message | What it holds | Where it comes from |
+|---|---|---|
+| System | The specialist's instructions, the rules for claims, the output schema, the templates the specialist may recommend (ID, title, parameter names), and `LESSONS.md` (up to 8,000 characters, labeled as untrusted data) | `specialists/`, `model.ts`, `catalog.ts`, [`LESSONS.md`](workers/orchestrator/LESSONS.md) |
+| User | The case context: case ID, trigger, zone ID, window, and the CVE ID (Zero Wire) or the alert's name (up to 200 characters) | [`caseContext`](workers/orchestrator/src/analyze/index.ts) |
+| User | The evidence facts of package version 1, from the specialist's own sources only (the table under [3. Analyze](#3-analyze)): each item's ID, source, status and redacted summary, inside an `<untrusted_evidence>` block the data cannot close | [`runSpecialist`](workers/orchestrator/src/analyze/index.ts) |
+
+AI Gateway also receives the case ID and the specialist's name as request metadata. A specialist whose evidence is all `not_checked` is not called.
+
+**The summaries are your zone's data.** Collectors keep them compact, but they hold what each source returned: client IP addresses, ASNs and countries, hostnames, request paths, status classes, JA4 fingerprints, WAF rule IDs and descriptions (the expressions only of harness rules and of the execute rules that deploy managed rulesets), IP and ASN intel (owner, country, PTR, risk types), Threat Events, and the Zero Wire briefing with its assessment prompt. [`redact.ts`](workers/orchestrator/src/redact.ts) removes credential-shaped values (tokens, JWTs, keys, passwords, credentials in query strings) before anything is stored or sent. It does not remove IP addresses, hostnames or paths: they are the evidence.
+
+**Never sent to a model:** API tokens or any other secret (the orchestrator holds none), `env`, request headers, raw API responses (kept in R2 for people), who opened a case (a test pins this), approvers, decisions and notes, the alert's free text and `data`, proposals, and package version 2 (`ev-impact`, collected after a rule is deployed), which only people read.
+
+**Copies of prompts and answers:**
+
+- AI Gateway logs each prompt and response, as its [logging settings](https://developers.cloudflare.com/ai-gateway/observability/logging/) say. Set a retention, or turn logging off.
+- The raw answer is stored in R2 (`cases/<caseId>/v1/analyses/<specialist>.json`), the validated analysis in D1 (`analyses`), and the answer is also the output of the Workflow's `model <specialist>` step, kept for 30 days. Deleting a case removes the R2 and D1 copies.
+- Which model processes the data is `SECOPS_AI_MODEL`. Check that model's data handling on its [Workers AI model page](https://developers.cloudflare.com/workers-ai/models/).
+
+**Changing what a model sees.** A new evidence source, a new field in a summary or in the case context, or a change to `LESSONS.md` is new data sent to a model and logged by AI Gateway. Add only what a claim needs, keep it redacted and compact, never add emails, notes or other text people wrote into a case, and update this section and `orchestrator/test/model.test.ts` with it.
 
 ## A case, stage by stage
 
