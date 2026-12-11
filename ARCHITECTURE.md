@@ -13,7 +13,7 @@ For what the harness needs and how to try it locally, see the [README](README.md
 - [A case, stage by stage](#a-case-stage-by-stage)
 - [Rule templates](#rule-templates)
 - [Where the data lives](#where-the-data-lives)
-- [Project layout and code tour](#project-layout-and-code-tour)
+- [Repository layout and code tour](#repository-layout-and-code-tour)
 - [How the guarantees are tested](#how-the-guarantees-are-tested)
 - [Scaling, debugging and extending](#scaling-debugging-and-extending)
 - [Feeding the harness](#feeding-the-harness)
@@ -206,7 +206,7 @@ Every case is one instance of the `SecOpsCase` Workflow ([`workflow.ts`](workers
 |---|---|---|
 | `alert` | Security Events Alert or Advanced Security Events Alert, by [Notifications webhook](https://developers.cloudflare.com/notifications/get-started/configure-webhooks/) to `/webhooks/notifications` | The alert's correlation ID, or its policy and hour |
 | `threat_events` | A Threat Events alert to the same webhook, with `&trigger=threat_events` | As for alerts |
-| `zero_wire` | An analyst picks a [Zero Wire](https://radar.cloudflare.com/zero-wire) briefing and managed zones in the UI. The list comes from the Radar API: without a search, the briefings updated in the last 7 days, five to a page; a search by CVE ID or keywords covers every date and shows up to the 100 most recently updated matches. The case is about the CVE searched for, or the briefing's first CVE | The CVE ID |
+| `zero_wire` | An analyst picks a [Zero Wire](https://radar.cloudflare.com/zero-wire) briefing and managed zones in the UI. The list comes from the Radar API: without a search, the briefings updated in the last 7 days, five to a page; a search by CVE ID or keywords covers every date and shows up to the 100 most recently updated matches. The form links to Zero Wire for the rest. The case is about the CVE searched for, or the briefing's first CVE | The CVE ID |
 | `schedule` | Weekly Cron Trigger (Mondays 06:00 UTC), one case per zone in `SCHEDULED_ZONES`, over the last 7 days | The ISO week |
 | `expiry` | Daily Cron Trigger (05:00 UTC), one case per applied harness rule past its expiry | The proposal that created the rule |
 
@@ -321,7 +321,7 @@ Thresholds and durations are template constants or build variables (`SECOPS_T1_R
 - **Host.** Every template but T3 is scoped to one hostname from the evidence (`http.host eq "shop.example.com"`), never to the whole zone, so a rule for `/login` on `shop.example.com` does not touch `/login` on another hostname of the zone.
 - **Path.** Taken from the evidence, in one of two forms. Keep [URL normalization](https://developers.cloudflare.com/rules/normalization/) on, so encoded variants reach rules in one form.
   - **Tight** (T1, T2, which tighten protection): case-insensitive, and with or without a trailing slash, so `/Login` and `/login/` cannot slip past a rule on `/login` (`lower(http.request.uri.path) in {"/login" "/login/"}`). A path ending in `/` is a prefix (`"/api/"` covers `/api/login`). The root, `/`, always means the home page only, never the whole zone.
-  - **Exact** (T4, which loosens protection): that one path, as written, and never a prefix (`http.request.uri.path eq "/search"`).
+  - **Exact** (T4, which loosens protection): that one path, as written (case-sensitive), and never a prefix (`http.request.uri.path eq "/search"`).
 - **Active rule cap.** The broker refuses a new rule while the zone already holds `SECOPS_MAX_ACTIVE_RULES_PER_PHASE` enabled harness rules in that phase (10 by default), so cases cannot exhaust the zone's rule quota. Roll one back to make room.
 
 ### T1: Rate limit by JA4 on one path
@@ -384,7 +384,30 @@ cases/<caseId>/v<version>/manifest.json                written last, when the pa
 
 Evidence and the audit trail are what an approval was based on, so the harness keeps a closed case for `SECOPS_RETENTION_DAYS` days (180 by default; `0` keeps it forever). Admins listed in the gateway's `ADMINS` secret can delete a closed case from its page, and the daily upkeep deletes closed cases older than the retention period. [`retention.ts`](workers/orchestrator/src/retention.ts) does both the same way: it deletes the case's R2 objects (everything under `cases/<caseId>/`), then all of its D1 rows in one batch, which D1 runs as a transaction, together with one `audit_events` row (`deleted:<caseId>`, no `case_id`) that records the case ID, zone, trigger, outcome, dates, who deleted it and the counts. A case is kept while a Log rule it applied is still live, while an open expiry case is rolling back one of its rules, or while it holds the only applied rollback of a rule another existing case created; otherwise the daily expiry check would lose track of a rule on a zone. See [Retention](DEPLOYMENT.md#retention).
 
-## Project layout and code tour
+## Repository layout and code tour
+
+The repository is one npm workspace:
+
+```text
+README.md               what the harness is, what it needs, how to run it locally
+DEPLOYMENT.md           deploy, configure, roll out and operate it
+ARCHITECTURE.md         how and why the harness works (this file)
+AGENTS.md               context and rules for coding agents changing this repository
+packages/shared/        @secops/shared: types, RPC contracts, the signed approval format, input formats, logger
+workers/cf-api/         secops-cf-api: the broker (read.ts, graphql.ts, changes.ts, policy.ts, write.ts, zone-lock.ts)
+workers/orchestrator/   secops-orchestrator: workflow.ts, collect/, analyze/ (model.ts is the only model call),
+                        validate.ts, propose/ (templates T1–T4), migrations/ (the D1 schema, applied by
+                        scripts/d1-migrate.mjs), LESSONS.md
+workers/gateway/        secops-gateway: access.ts, intake/ (webhook, Zero Wire, schedule), ui/ (no JavaScript)
+test/architecture/      guardrails on the privilege split, safe defaults and where code may live
+scripts/                dev.mjs (three local dev servers), deploy.mjs (ordered deploy, --dry-run)
+.github/                workflows/ci.yml (check and dry run on pull requests and main), workflows/deploy.yml (manual deploy),
+                        dependabot.yml
+```
+
+Each Worker has its own `cloudflare.config.ts` (the [`cf` CLI](https://developers.cloudflare.com/cf/) configuration), tests and `package.json`, and is tested and deployed on its own. They share code only through `@secops/shared`.
+
+The source, file by file:
 
 ```text
 packages/shared/src/
@@ -403,6 +426,7 @@ workers/gateway/src/
   access.ts             verifies the Access token (RS256) and reads the identity
   security-headers.ts   the Content Security Policy and other headers on every response
   cases-client.ts       the CASES service binding, typed by CasesRpc
+  http.ts               request helpers: capped body and form reads, same-origin checks, plain responses
   intake/webhook.ts     the Notifications webhook, alert-payload.ts parses it
   intake/zero-wire.ts   the analyst form: pick a briefing (the last 7 days, 5 per page; a search covers every date) and zones
   intake/schedule.ts    the weekly and daily Cron Triggers
@@ -427,7 +451,7 @@ workers/orchestrator/src/
   analyze/specialists/  one definition per specialist
   validate.ts           schema, citations, allow-lists, parameter checks
   catalog.ts            which parameters each template takes and how each is checked
-  propose/              template choice, rendering, promotion and rollback
+  propose/              template choice, rendering, promotion and rollback; templates/ holds one file per template
   cases.ts              D1 access
   broker.ts             the CF_API service binding, typed by BrokerRpc
 workers/cf-api/src/
@@ -439,10 +463,7 @@ workers/cf-api/src/
   policy.ts             managed zones, phases, allowed keys, ownership, approvals, drift
   write.ts              the one function that sends Rulesets API writes
   zone-lock.ts          ZoneChangeLock Durable Object
-test/architecture/      the privilege split, safe defaults and where code may live
 ```
-
-Each Worker has its own `cloudflare.config.ts` (the [`cf` CLI](https://developers.cloudflare.com/cf/) configuration), tests and `package.json`. They share code only through `@secops/shared`.
 
 To read the code in the order a case runs it: [`intake/webhook.ts`](workers/gateway/src/intake/webhook.ts) → [`orchestrator/src/index.ts`](workers/orchestrator/src/index.ts) (`openCase`) → [`workflow.ts`](workers/orchestrator/src/workflow.ts) → [`collect/index.ts`](workers/orchestrator/src/collect/index.ts) → [`cf-api/src/read.ts`](workers/cf-api/src/read.ts) → [`analyze/index.ts`](workers/orchestrator/src/analyze/index.ts) → [`validate.ts`](workers/orchestrator/src/validate.ts) → [`propose/index.ts`](workers/orchestrator/src/propose/index.ts) → [`ui/approvals.ts`](workers/gateway/src/ui/approvals.ts) → [`cf-api/src/changes.ts`](workers/cf-api/src/changes.ts).
 

@@ -18,7 +18,7 @@ This repository is the reference implementation of the article [Defending Agains
 |---|---|
 | README.md (this file) | Learn what the harness does, what it needs, and run it locally |
 | [DEPLOYMENT.md](DEPLOYMENT.md) | Deploy it, configure it (every `SECOPS_*` setting, API tokens, secrets, notifications), roll it out, and operate it (retention, backup) |
-| [ARCHITECTURE.md](ARCHITECTURE.md) | Understand the design: what the model sees, each stage, the rule templates, where the data lives, a code tour, and the test behind each guarantee |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | Understand the design: what the model sees, each stage, the rule templates, where the data lives, the [repository layout and a code tour](ARCHITECTURE.md#repository-layout-and-code-tour), and the test behind each guarantee |
 | [AGENTS.md](AGENTS.md) | Change the code: commands, invariants, Cloudflare best practices, troubleshooting |
 | [`LESSONS.md`](workers/orchestrator/LESSONS.md) | Record what your team learned from closed cases; the analysis reads it |
 
@@ -143,7 +143,7 @@ Workers AI has no local simulation, so the orchestrator connects to it remotely:
 npm run dev
 ```
 
-This applies the orchestrator's D1 migrations to its local database, then starts the broker (port 5174), the orchestrator (5175) and the gateway (http://localhost:5173), each once the one before it is listening. Wait for "All three Workers are up"; on the first run after an install or a config change, that can take a minute or two. The gateway simulates Access with the identity `analyst@example.com` (set `SECOPS_DEV_ACCESS_EMAIL` to change it). If you restart one Worker, restart all three.
+This applies the orchestrator's D1 migrations to its local database, then starts the broker (port 5174), the orchestrator (5175) and the gateway (http://localhost:5173), each once the one before it is listening. Wait for "All three Workers are up": the orchestrator takes about 20 seconds to connect to Workers AI. On the first run after an install or a config change, Vite optimizes dependencies, and calls between the Workers fail with "Network connection lost" for up to a minute more; the script waits that out. The gateway simulates Access with the identity `analyst@example.com` (set `SECOPS_DEV_ACCESS_EMAIL` to change it). If you restart one Worker, restart all three.
 
 Open a Zero Wire case from the UI to follow one end to end. The form lists briefings only when the broker has a `CF_READ_TOKEN` with Radar Read in `workers/cf-api/.dev.vars`, and zones only when `SECOPS_MANAGED_ZONES` is set when you run `npm run dev`; otherwise it says what is missing. Reads the token is not allowed to make are recorded as `not_checked`; when a specialist has nothing else, it skips the model call, and a case with no valid claim ends as `insufficient_evidence`. Each Worker's [Local Explorer](https://developers.cloudflare.com/workers/local-development/local-explorer/) shows its local Workflow instances, D1, R2, Durable Objects or Cron Triggers: [AGENTS.md](AGENTS.md#troubleshooting) lists what each shows, and how to run one test.
 
