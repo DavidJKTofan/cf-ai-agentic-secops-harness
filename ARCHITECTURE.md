@@ -227,7 +227,7 @@ One step per collector ([`collect/`](workers/orchestrator/src/collect/)). Each c
 | `ev-cve` | Radar API (`GET /radar/cves/{cve_id}`) | The case CVE's record: severity, score and vector, CISA KEV, EPSS, SSVC exploitation, affected products and versions, CWE IDs, description. `not_checked` when Radar has not published the CVE | Zero Wire |
 | `ev-zero-wire-rules` | Rulesets API (`GET /zones/{zone_id}/rulesets/{ruleset_id}`) | The briefing's WAF rules matched to managed rule IDs in the Cloudflare Managed Ruleset or Free Managed Ruleset the zone deploys: rule ID, ruleset ID, name, how each matched, the rule's own default, and what it does on the zone (`onZone`) | Zero Wire |
 | `ev-zero-wire-rule-matches` | Security Analytics (`firewallEventsAdaptiveGroups` filtered on each rule ID) | Each matched rule's own matches in the window: total, by action, top paths, ASNs and countries | Zero Wire |
-| `ev-impact` | GraphQL, filtered on the new rule | What the rule matched during observation (package version 2) | After Log |
+| `ev-impact` | GraphQL, filtered on the harness rule's ID (for T3, the managed rule's ID, which your own deployment's matches carry too) | What the rule matched during observation (package version 2) | After Log |
 
 Every item has one of four statuses: `match`, `no_match`, `absence_supported` (checked over a complete window, and the data supports absence) or `not_checked`. A source that is unavailable (no token, no entitlement, no published record on Radar) is `not_checked`, with the reason. A retryable failure (rate limit, network) retries the step; on the last attempt it is recorded as `not_checked` too. Nothing is dropped silently. The package is sealed with a manifest written last; new data goes into a new package version.
 
