@@ -14,7 +14,6 @@ import {
 	type RadarBriefingsQuery,
 	type RadarCve,
 	type ReadResult,
-	type ZeroWireFeedItem,
 	type RuleChange,
 	type RuleMatchesQuery,
 	type RulesetPhase,
@@ -105,11 +104,6 @@ export default class CfApi extends WorkerEntrypoint<Env> implements BrokerRpc {
 
 	threatEvents(query: ThreatEventsQuery): Promise<ReadResult<ThreatEventsBody>> {
 		return this.audited("threatEvents", {}, () => read.threatEvents(this.readContext(), query));
-	}
-
-	/** @deprecated Kept for one deploy, for the previous orchestrator; see BrokerRpc. */
-	zeroWireBriefing(url: string): Promise<ReadResult<ZeroWireFeedItem>> {
-		return this.audited("zeroWireBriefing", {}, () => read.zeroWireBriefing(url, Date.now));
 	}
 
 	radarBriefings(query: RadarBriefingsQuery): Promise<ReadResult<RadarBriefingsBody>> {

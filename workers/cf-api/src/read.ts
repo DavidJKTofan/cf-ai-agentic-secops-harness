@@ -12,14 +12,10 @@ import {
 	isIsoDate,
 	isRuleId,
 	isZeroWireBriefingSlug,
-	isZeroWireUrl,
 	isZoneId,
-	readTextCapped,
 	SECURITY_EVENT_DIMENSIONS,
 	SECURITY_EVENT_JOINT_GROUPS,
 	sha256Hex,
-	ZERO_WIRE_FEED_URL,
-	zeroWireSlug,
 	type CaseWindow,
 	type ManagedRuleInfo,
 	type ManagedRulesBody,
@@ -39,11 +35,10 @@ import {
 	type ThreatEventsQuery,
 	type TrafficBaselineBody,
 	type TrafficBaselineQuery,
-	type ZeroWireFeedItem,
 	type ZonePlanBody,
 } from "@secops/shared";
 import { RULE_MATCHES_QUERY, SECURITY_EVENTS_QUERY, TRAFFIC_BASELINE_QUERY } from "./graphql.ts";
-import { cfApi, describeErrors, fetchFailure, type ApiEnvelope } from "./http.ts";
+import { cfApi, describeErrors, type ApiEnvelope } from "./http.ts";
 import { assertManagedZone, assertPhase } from "./policy.ts";
 import type { BrokerSettings } from "./settings.ts";
 
@@ -78,13 +73,6 @@ export interface LiveRuleset {
 const DAY_MS = 86_400_000;
 export const MAX_WINDOW_MS = 7 * DAY_MS;
 const MAX_ROWS = 100;
-/** The whole feed, every briefing included (about 200 KB for 13 briefings in late 2026). */
-const MAX_FEED_BYTES = 4 * 1024 * 1024;
-const MAX_REDIRECTS = 3;
-/** One deadline for the whole feed read, redirects and body included. */
-const FEED_TIMEOUT_MS = 20_000;
-/** Names the software, with no contact details. */
-const USER_AGENT = "secops-harness-broker/1";
 
 function clampLimit(limit: number | undefined, fallback: number): number {
 	if (limit === undefined) return fallback;
@@ -494,92 +482,3 @@ export async function managedZones(ctx: ReadContext): Promise<ManagedZone[]> {
 	return ids.map((id) => ({ id, name: names.get(id) ?? null }));
 }
 
-/** Finds the briefing in a JSON Feed document by its slug. */
-function findFeedItem(text: string, slug: string): ZeroWireFeedItem | null | "malformed" {
-	let feed: unknown;
-	try {
-		feed = JSON.parse(text);
-	} catch {
-		return "malformed";
-	}
-	const items = (feed as { items?: unknown } | null)?.items;
-	if (!Array.isArray(items)) return "malformed";
-	for (const item of items) {
-		if (typeof item !== "object" || item === null || Array.isArray(item)) continue;
-		const extension = (item as { _zero_wire?: { slug?: unknown } })._zero_wire;
-		const itemSlug = typeof extension?.slug === "string" ? extension.slug.toLowerCase() : zeroWireSlug((item as { url?: unknown }).url);
-		if (itemSlug === slug) return item as ZeroWireFeedItem;
-	}
-	return null;
-}
-
-export interface BriefingOptions {
-	/** For tests: the deadline for the whole read. */
-	timeoutMs?: number;
-}
-
-/**
- * @deprecated Orchestrators from this release read briefings with `radarBriefing`. This
- * stays for one deploy, for the previous orchestrator.
- *
- * Snapshots one Zero Wire briefing from Radar's JSON Feed, found by the slug in the
- * briefing URL. The briefing pages answer non-browser clients with a challenge; the feed
- * does not, and carries the same content as fields. No token is sent. Redirects are
- * followed only while they stay in radar.cloudflare.com/zero-wire, the whole read has one
- * deadline, and the body is size-capped while it streams. The content is untrusted: it is
- * stored as evidence and never executed or followed.
- */
-export async function zeroWireBriefing(url: string, now: () => number, opts: BriefingOptions = {}): Promise<ReadResult<ZeroWireFeedItem>> {
-	const slug = zeroWireSlug(url);
-	if (!slug) throw new BrokerError(BROKER_ERROR_CODES.invalid, "not a Zero Wire briefing URL");
-	const request = `GET ${ZERO_WIRE_FEED_URL} (item ${slug})`;
-	const signal = AbortSignal.timeout(opts.timeoutMs ?? FEED_TIMEOUT_MS);
-	const discard = (response: Response) => response.body?.cancel().catch(() => {});
-	let current = ZERO_WIRE_FEED_URL;
-	for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-		let response: Response;
-		try {
-			response = await fetch(current, {
-				redirect: "manual",
-				headers: { Accept: "application/feed+json, application/json;q=0.9", "User-Agent": USER_AGENT },
-				signal,
-			});
-		} catch (err) {
-			throw new BrokerError(BROKER_ERROR_CODES.retryable, `Zero Wire feed fetch failed: ${fetchFailure(err)}`);
-		}
-		if (response.status >= 300 && response.status < 400) {
-			await discard(response);
-			const location = response.headers.get("location");
-			const next = location ? new URL(location, current).toString() : "";
-			if (!isZeroWireUrl(next)) return unavailable(request, "the Zero Wire feed redirected off radar.cloudflare.com/zero-wire", now());
-			current = next;
-			continue;
-		}
-		if (response.headers.get("cf-mitigated") === "challenge") {
-			await discard(response);
-			return unavailable(request, `radar.cloudflare.com answered with a challenge (HTTP ${response.status}); open the briefing in a browser`, now());
-		}
-		if (response.status === 429 || response.status >= 500) {
-			await discard(response);
-			throw new BrokerError(BROKER_ERROR_CODES.retryable, `Zero Wire feed returned HTTP ${response.status}`);
-		}
-		if (!response.ok) {
-			await discard(response);
-			return unavailable(request, `the Zero Wire feed returned HTTP ${response.status}`, now());
-		}
-		let body;
-		try {
-			body = await readTextCapped(response, MAX_FEED_BYTES);
-		} catch (err) {
-			throw new BrokerError(BROKER_ERROR_CODES.retryable, `reading the Zero Wire feed failed: ${fetchFailure(err)}`);
-		}
-		if (!body.ok) return unavailable(request, "the Zero Wire feed is larger than 4 MiB", now());
-		const item = findFeedItem(body.text, slug);
-		if (item === "malformed") return unavailable(request, "the Zero Wire feed is not a JSON Feed", now());
-		if (item === null) return unavailable(request, `briefing "${slug}" is not in the Zero Wire feed`, now());
-		// Items keep their dates when edited, so the version is a hash of the item's content.
-		const version = `sha256:${(await sha256Hex(JSON.stringify(item))).slice(0, 16)}`;
-		return ok(request, item, version, now());
-	}
-	return unavailable(request, "too many redirects", now());
-}

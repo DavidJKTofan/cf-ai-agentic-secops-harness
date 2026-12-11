@@ -265,12 +265,6 @@ export default class FakeBroker extends WorkerEntrypoint {
 		return read("GET /cloudforce-one/events", "unavailable");
 	}
 
-	/** Deprecated in the real broker; orchestrators from this release never call it. */
-	async zeroWireBriefing(url) {
-		global().calls.push({ method: "zeroWireBriefing", url });
-		throw new Error("zeroWireBriefing is deprecated: call radarBriefing");
-	}
-
 	async radarBriefings(query) {
 		global().calls.push({ method: "radarBriefings", query });
 		// scenario.briefings: a radarBriefings body, or "unavailable". Default: no briefings.

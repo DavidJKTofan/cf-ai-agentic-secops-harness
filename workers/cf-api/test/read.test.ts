@@ -2,10 +2,10 @@
 // rate limits are reported.
 import { env, exports } from "cloudflare:workers";
 import { setupNetwork } from "@msw/cloudflare";
-import { delay, http, HttpResponse } from "msw";
-import { ZERO_WIRE_FEED_URL, type BrokerRpc } from "@secops/shared";
+import { http, HttpResponse } from "msw";
+import type { BrokerRpc } from "@secops/shared";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
-import { checkWindow, getPhaseEntrypoint, managedRules, managedZones, radarBriefing, radarBriefings, radarCve, zeroWireBriefing } from "../src/read.ts";
+import { checkWindow, getPhaseEntrypoint, managedRules, managedZones, radarBriefing, radarBriefings, radarCve } from "../src/read.ts";
 import { readSettings } from "../src/settings.ts";
 import { ACCOUNT_ID, UNMANAGED_ZONE, ZONES } from "./bindings.ts";
 import { FakeCloudflare } from "./fake-cloudflare.ts";
@@ -273,110 +273,6 @@ describe("Intel and Threat Events", () => {
 		const result = await broker.threatEvents({ window });
 		expect(result).toMatchObject({ available: false });
 		expect(result.reason).toMatch(/not authorized.*not entitled/);
-	});
-});
-
-describe("zeroWireBriefing (deprecated)", () => {
-	const url = "https://radar.cloudflare.com/zero-wire/nginx2root";
-	const FEED = "https://radar.cloudflare.com/zero-wire/feed";
-	const item = (slug: string) => ({
-		id: `https://radar.cloudflare.com/zero-wire/${slug}`,
-		url: `https://radar.cloudflare.com/zero-wire/${slug}`,
-		title: slug,
-		content_text: "Patch now.",
-		_zero_wire: { slug, cves: ["CVE-2026-12345"], summary: "S", last_reviewed: "2026-11-19", recommended_action_steps: [], updates: [], sources: [] },
-	});
-	const feed = (...slugs: string[]) => ({ version: "https://jsonfeed.org/version/1.1", title: "Zero Wire", items: slugs.map(item) });
-
-	it("reads the briefing from the JSON Feed by its slug, without sending a token", async () => {
-		let seen: { auth: string | null; accept: string | null; agent: string | null; format: string | null } | null = null;
-		network.use(
-			http.get(FEED, ({ request }) => {
-				seen = {
-					auth: request.headers.get("authorization"),
-					accept: request.headers.get("accept"),
-					agent: request.headers.get("user-agent"),
-					format: new URL(request.url).searchParams.get("format"),
-				};
-				return HttpResponse.json(feed("java4shell", "nginx2root"), { headers: { "content-type": "application/feed+json" } });
-			}),
-		);
-		const result = await broker.zeroWireBriefing(url);
-		expect(result).toMatchObject({ available: true, request: `GET ${ZERO_WIRE_FEED_URL} (item nginx2root)`, body: item("nginx2root") });
-		expect(result.sourceVersion).toMatch(/^sha256:[0-9a-f]{16}$/);
-		expect(seen).toEqual({ auth: null, accept: expect.stringContaining("application/feed+json"), agent: "secops-harness-broker/1", format: "json" });
-	});
-
-	it("accepts the /security/zero-wire/ links the Cloudflare docs use", async () => {
-		network.use(http.get(FEED, () => HttpResponse.json(feed("linux-ipv4-tcp-use-after-free"))));
-		const result = await broker.zeroWireBriefing("https://radar.cloudflare.com/security/zero-wire/linux-ipv4-tcp-use-after-free");
-		expect(result).toMatchObject({ available: true, body: { title: "linux-ipv4-tcp-use-after-free" } });
-	});
-
-	it("reports a briefing that is not in the feed as unavailable", async () => {
-		network.use(http.get(FEED, () => HttpResponse.json(feed("java4shell"))));
-		expect(await broker.zeroWireBriefing(url)).toMatchObject({ available: false, reason: 'briefing "nginx2root" is not in the Zero Wire feed' });
-	});
-
-	it("says so when Radar answers with a challenge", async () => {
-		network.use(http.get(FEED, () => new HttpResponse("<html>Just a moment...</html>", { status: 403, headers: { "cf-mitigated": "challenge", "content-type": "text/html" } })));
-		const result = await broker.zeroWireBriefing(url);
-		expect(result).toMatchObject({ available: false, reason: "radar.cloudflare.com answered with a challenge (HTTP 403); open the briefing in a browser" });
-	});
-
-	it("refuses a feed that is not JSON, or larger than 4 MiB, while reading it", async () => {
-		network.use(http.get(FEED, () => new HttpResponse("<html></html>", { headers: { "content-type": "text/html" } })));
-		expect(await broker.zeroWireBriefing(url)).toMatchObject({ available: false, reason: "the Zero Wire feed is not a JSON Feed" });
-
-		// Streamed with no Content-Length, so the limit must hold while reading.
-		const chunk = new Uint8Array(64 * 1024).fill(0x20);
-		let sent = 0;
-		const endless = new ReadableStream<Uint8Array>({
-			pull(controller) {
-				sent += chunk.byteLength;
-				controller.enqueue(chunk);
-			},
-		});
-		network.use(http.get(FEED, () => new HttpResponse(endless, { headers: { "content-type": "application/feed+json" } })));
-		expect(await broker.zeroWireBriefing(url)).toMatchObject({ available: false, reason: "the Zero Wire feed is larger than 4 MiB" });
-		expect(sent).toBeLessThan(6 * 1024 * 1024);
-	});
-
-	it("does not follow redirects off the Zero Wire path", async () => {
-		network.use(http.get(FEED, () => new HttpResponse(null, { status: 302, headers: { location: "https://evil.example/x" } })));
-		const result = await zeroWireBriefing(url, Date.now);
-		expect(result).toMatchObject({ available: false, reason: "the Zero Wire feed redirected off radar.cloudflare.com/zero-wire" });
-	});
-
-	it("follows redirects inside Zero Wire, under one deadline for the whole read", async () => {
-		network.use(
-			http.get(FEED, () => new HttpResponse(null, { status: 301, headers: { location: "/zero-wire/feed/v2?format=json" } })),
-			http.get("https://radar.cloudflare.com/zero-wire/feed/v2", () => HttpResponse.json(feed("nginx2root"))),
-		);
-		expect(await zeroWireBriefing(url, Date.now)).toMatchObject({ available: true });
-
-		// Each hop is fast enough on its own, but together they pass the deadline.
-		network.use(
-			http.get(FEED, async () => {
-				await delay(150);
-				return new HttpResponse(null, { status: 301, headers: { location: "/zero-wire/feed/v2?format=json" } });
-			}),
-			http.get("https://radar.cloudflare.com/zero-wire/feed/v2", async () => {
-				await delay(150);
-				return HttpResponse.json(feed("nginx2root"));
-			}),
-		);
-		await expect(zeroWireBriefing(url, Date.now, { timeoutMs: 200 })).rejects.toThrow(/\[E_RETRYABLE\].*timed out/);
-	});
-
-	it("rejects lookalike URLs, the hub and the feeds before fetching", async () => {
-		for (const bad of [
-			"https://radar.cloudflare.com.evil.example/zero-wire/x",
-			"https://radar.cloudflare.com/zero-wire",
-			"https://radar.cloudflare.com/zero-wire/rss",
-		]) {
-			await expect(broker.zeroWireBriefing(bad), bad).rejects.toThrow(/\[E_INVALID\]/);
-		}
 	});
 });
 
