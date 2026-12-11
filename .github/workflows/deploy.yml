@@ -2,13 +2,14 @@
 # "production" environment: add required reviewers to that environment in the repository
 # settings, so a deploy needs a second person, like a rule change does.
 #
-# Environment secrets:   CLOUDFLARE_API_TOKEN (Workers Scripts Edit, D1 Edit, R2 Edit for
-#                        this account only; give it an expiry), CLOUDFLARE_ACCOUNT_ID
-# Environment variables: the SECOPS_* build variables described in the README.
+# Environment secrets:   CLOUDFLARE_API_TOKEN (Workers Scripts Edit, D1 Edit, R2 Edit and
+#                        Queues Edit for this account only, and Zone > Workers Routes Edit
+#                        on the gateway hostname's zone; give it an expiry), CLOUDFLARE_ACCOUNT_ID
+# Environment variables: the SECOPS_* build variables described in DEPLOYMENT.md.
 #
 # Worker secrets (API tokens for the broker, APPROVAL_KEY, WEBHOOK_SECRET) are not set
 # here. `cf deploy` cannot create a Worker without them, so make the first deploy by hand
-# with secrets files (README, "Deploy with the cf CLI"); this workflow then keeps them.
+# with secrets files (DEPLOYMENT.md, "Deploy with the cf CLI"); this workflow then keeps them.
 name: Deploy
 
 on:

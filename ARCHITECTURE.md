@@ -2,7 +2,7 @@
 
 This document explains how the harness works and why it is built the way it is. It moved here from the article [Defending Against Agentic AI Attacks with Cloudflare](https://davidtofan.com/articles/defending-against-agentic-ai-attacks-cloudflare/), and it describes this code as it is. When the two disagree, the code and this file win.
 
-For setup, configuration and rollout, see the [README](README.md).
+For what the harness needs and how to try it locally, see the [README](README.md). To deploy, configure and roll it out, see [DEPLOYMENT.md](DEPLOYMENT.md).
 
 - [What the harness is](#what-the-harness-is)
 - [Design principles](#design-principles)
@@ -14,6 +14,7 @@ For setup, configuration and rollout, see the [README](README.md).
 - [Rule templates](#rule-templates)
 - [Where the data lives](#where-the-data-lives)
 - [Project layout and code tour](#project-layout-and-code-tour)
+- [How the guarantees are tested](#how-the-guarantees-are-tested)
 - [Scaling, debugging and extending](#scaling-debugging-and-extending)
 - [Feeding the harness](#feeding-the-harness)
 - [What not to automate](#what-not-to-automate)
@@ -205,11 +206,11 @@ Every case is one instance of the `SecOpsCase` Workflow ([`workflow.ts`](workers
 |---|---|---|
 | `alert` | Security Events Alert or Advanced Security Events Alert, by [Notifications webhook](https://developers.cloudflare.com/notifications/get-started/configure-webhooks/) to `/webhooks/notifications` | The alert's correlation ID, or its policy and hour |
 | `threat_events` | A Threat Events alert to the same webhook, with `&trigger=threat_events` | As for alerts |
-| `zero_wire` | An analyst picks a [Zero Wire](https://radar.cloudflare.com/zero-wire) briefing and managed zones in the UI. The list comes from the Radar API, searchable by CVE ID or keywords. The case is about the CVE searched for, or the briefing's first CVE | The CVE ID |
+| `zero_wire` | An analyst picks a [Zero Wire](https://radar.cloudflare.com/zero-wire) briefing and managed zones in the UI. The list comes from the Radar API: without a search, the briefings updated in the last 7 days, five to a page; a search by CVE ID or keywords covers every date and shows up to the 100 most recently updated matches. The case is about the CVE searched for, or the briefing's first CVE | The CVE ID |
 | `schedule` | Weekly Cron Trigger (Mondays 06:00 UTC), one case per zone in `SCHEDULED_ZONES`, over the last 7 days | The ISO week |
 | `expiry` | Daily Cron Trigger (05:00 UTC), one case per applied harness rule past its expiry | The proposal that created the rule |
 
-The webhook checks its shared secret in constant time before it reads the body, and caps the body size. The orchestrator's `openCase()` validates the input, then inserts the case. A unique index allows one open case per zone, trigger and `ref`, so repeated deliveries return the open case. Alerts and Threat Events are also capped at three open cases per zone: during an alert storm, the rest are logged and answered with 202, so Notifications does not retry them.
+The webhook checks its shared secret in constant time before it reads the body, and caps the body size. The orchestrator's `openCase()` validates the input, then inserts the case. A unique index allows one open case per zone, trigger and `ref`, so repeated deliveries return the open case. Alerts and Threat Events are also capped at three open cases per zone each: during an alert storm, the rest are logged and answered with 202, so Notifications does not retry them.
 
 ### 2. Collect
 
@@ -268,6 +269,8 @@ The Workflow waits (`approve log`, 24 hours by default). The engineer sees the e
 - **Signature:** HMAC-SHA256 with `APPROVAL_KEY` over a JSON array of `caseId`, `proposalId`, `stage`, `decision`, `requestSha256`, `approver` and `expiresAt`, in that order. A JSON array is unambiguous, so no field can smuggle a separator into the next one.
 - **Expiry:** one hour.
 
+The `approver` comes from the Access token, never from a form field. Two details differ on purpose from the build specification: the request hash includes `baseVersion`, and the signature covers a JSON array instead of fields joined by newlines.
+
 The orchestrator checks the decision against the pending proposal (case, proposal, stage, request hash, four-eyes) and passes it to the waiting instance. It cannot verify the signature; the broker does. A timeout counts as "no". A unique index lets a case record only one Block-or-rollback decision, so two approvers deciding at once cannot both be recorded. When the case starts waiting, a `decision_needed` notification goes to the approvers.
 
 ### 7. Apply in Log
@@ -295,22 +298,77 @@ The same daily run closes open cases whose Workflow instance ended without closi
 
 ## Rule templates
 
-| Template | Phase | First stage | Second stage | Needs |
-|---|---|---|---|---|
-| `T1_ratelimit_fingerprint_path` | `http_ratelimit` | Rate limit one JA4 on one host and path in Log, counting only likely automated requests (bot score below 30, not a verified bot); 30 requests per minute per data center by default | PATCH to Block (10 minutes by default) | Enterprise (Log), Bot Management (JA4, bot score) |
-| `T2_custom_rule_path_signal` | `http_request_firewall_custom` | Custom rule for one host and path and one fixed signal (`waf_attack`: attack score class `attack`; `bot_score_low`: bot score below 30, not a verified bot, not a static resource) in Log | PATCH to Block (`waf_attack`) or Managed Challenge (`bot_score_low`) | Enterprise (Log); the signal's product |
-| `T3_managed_rule_override` | `http_request_firewall_managed` | Run one Cloudflare Managed Ruleset rule through a harness-owned execute rule, in Log, with the expression of the team's own deployment | PATCH the override to Block | Enterprise (Log), the Cloudflare Managed Ruleset deployed |
-| `T4_false_positive_exception` | `http_request_firewall_managed` | Skip one managed rule on one host and exact path, with logging on, and (Business and Enterprise) never for requests scored as attacks. **Takes effect at once:** it loosens protection, so there is no Log stage | None; it is observed, then can be rolled back | A deployed managed ruleset |
+A **rule template** is one fixed kind of WAF change the harness may propose. There are four, in [`propose/templates/`](workers/orchestrator/src/propose/templates/). The model never writes a rule or an expression: a specialist may only name a template and give its parameters. Validation checks that every parameter value appears in the evidence the specialist cited, and that the values a template pairs appear together in one row of it, so the harness never rate-limits a fingerprint on a path it never requested. Code then renders the exact Rulesets API request. `SECOPS_ALLOWED_TEMPLATES` sets which templates a deployment may use.
+
+Each template has a **short name**, T1 to T4, used in these docs; a **full ID**, such as `T1_ratelimit_fingerprint_path`, used in `SECOPS_ALLOWED_TEMPLATES`, in the database, in the model's output and on the case page; and a **title**, which the case page shows next to the full ID.
+
+| Short name | Full ID | Title (as on the case page) | Where the rule goes | Parameters (those in one row) | Stages |
+|---|---|---|---|---|---|
+| **T1** | `T1_ratelimit_fingerprint_path` | Rate limit by JA4 on one path | Rate limiting rules (`http_ratelimit`) | `host`, `path`, `fingerprint` (all three) | Log → Block, or roll back |
+| **T2** | `T2_custom_rule_path_signal` | Custom rule for one path and one signal | Custom rules (`http_request_firewall_custom`) | `host`, `path` (both), `signal` | Log → Block or Managed Challenge, or roll back |
+| **T3** | `T3_managed_rule_override` | Run one managed rule in Log, then Block | Managed rules (`http_request_firewall_managed`) | `managedRulesetId`, `ruleId` | Log → Block, or roll back |
+| **T4** | `T4_false_positive_exception` | Skip one managed rule on one path (false positive) | Managed rules (`http_request_firewall_managed`) | `host`, `path`, `ruleId` (all three), `managedRulesetId` | Applies at once (logged) → roll back |
 
 Thresholds and durations are template constants or build variables (`SECOPS_T1_REQUESTS`, `SECOPS_T1_PERIOD`, `SECOPS_T1_TIMEOUT`), never model output. The Log action is [only available on Enterprise plans](https://developers.cloudflare.com/ruleset-engine/rules-language/actions/) for custom, rate limiting and managed rules. Before it picks a template, the harness reads the zone's plan through the broker (`GET /zones/{zone_id}`). On other plans it skips T1 to T3 and closes the case as `no_action`, with the reason, so you act on the findings by hand. If the plan cannot be read, nothing is skipped, and the dry run still refuses what the zone cannot run.
 
-How each template guards against a realistic failure:
+### Terms
 
-- **Paths.** Rules that tighten protection (T1, T2) match the path in any case, and an exact path with or without a trailing slash (`lower(http.request.uri.path) in {"/login" "/login/"}`), so trivial variants cannot slip past. The rule that loosens protection (T4) matches one exact, case-sensitive path and refuses a prefix. Keep [URL normalization](https://developers.cloudflare.com/rules/normalization/) on, so encoded variants reach rules in one form.
-- **Hosts.** T1, T2 and T4 name one hostname (`http.host eq`), so a rule for `/login` on `shop.example.com` does not touch `/login` on another hostname of the zone.
-- **Shared fingerprints.** A JA4 names a TLS client stack that every user of the same browser build shares. T1 counts only likely automated requests, so people who share the attacker's fingerprint are never counted or limited, while counting per fingerprint still catches an attack spread across many IP addresses.
-- **Score guidance.** T2 blocks only the attack score class `attack` (scores 1–20): Cloudflare does not recommend blocking `likely_attack` (21–50) on the score alone. A low bot score is challenged, not blocked.
-- **The team's own decisions.** T3 runs a rule only where the team's own execute rules run the Cloudflare Managed Ruleset (their expressions, joined with `or`), and refuses a rule their deployment sets an action for or disables with a rule override, a scope it cannot see, and other managed rulesets (OWASP Core rules only add to a score). Its impact evidence counts every match of the managed rule on the zone, the team's own deployment included.
+- **Harness rule.** A rule the harness created. Its description starts with `[secops-harness]` and names the case, and its `ref` is `secops-<proposalId>`. The broker changes only harness rules, never yours, and never deletes a rule: rolling back disables it.
+- **Log stage.** The first stage of T1, T2 and T3: the rule is live with the Log action, so it records the requests it matches and blocks none. It runs for the observation window (`SECOPS_OBSERVATION_WINDOW`, one hour by default), after which the harness collects what it matched (`ev-impact`).
+- **Promotion.** The same rule, changed from Log to Block (or to Managed Challenge, for T2's `bot_score_low`), after a second signed decision. The action is fixed in code per template and signal; nothing else in the rule may change, and the broker refuses any other difference. A new rule can never start out blocking or challenging.
+- **Rollback.** The rule is disabled (`enabled: false`), after a signed decision. Rejecting promotion instead keeps the rule in Log until it expires.
+- **Expiry.** Every harness rule expires after `SECOPS_RULE_TTL_DAYS` (14 days by default). The daily upkeep then opens an `expiry` case that proposes disabling it, which needs a signed approval like any other change.
+- **Host.** Every template but T3 is scoped to one hostname from the evidence (`http.host eq "shop.example.com"`), never to the whole zone, so a rule for `/login` on `shop.example.com` does not touch `/login` on another hostname of the zone.
+- **Path.** Taken from the evidence, in one of two forms. Keep [URL normalization](https://developers.cloudflare.com/rules/normalization/) on, so encoded variants reach rules in one form.
+  - **Tight** (T1, T2, which tighten protection): case-insensitive, and with or without a trailing slash, so `/Login` and `/login/` cannot slip past a rule on `/login` (`lower(http.request.uri.path) in {"/login" "/login/"}`). A path ending in `/` is a prefix (`"/api/"` covers `/api/login`). The root, `/`, always means the home page only, never the whole zone.
+  - **Exact** (T4, which loosens protection): that one path, as written, and never a prefix (`http.request.uri.path eq "/search"`).
+- **Active rule cap.** The broker refuses a new rule while the zone already holds `SECOPS_MAX_ACTIVE_RULES_PER_PHASE` enabled harness rules in that phase (10 by default), so cases cannot exhaust the zone's rule quota. Roll one back to make room.
+
+### T1: Rate limit by JA4 on one path
+
+- **Fits:** many automated requests from one client implementation (one TLS fingerprint, JA4) to one path on one host: credential stuffing on `/login`, scraping one endpoint, a scanner hammering one URL.
+- **Rule:** a rate limiting rule matching the host, the path (tight), the fingerprint, and `cf.bot_management.score lt 30 and not cf.bot_management.verified_bot`, counted per fingerprint per Cloudflare data center. A JA4 is shared by every user of the same browser build, so the bot score keeps people who happen to share the attacker's fingerprint out of the count, while counting per fingerprint still catches an attack spread across many IP addresses. The thresholds come from configuration, never from a model: by default, more than 30 requests in 60 seconds (`SECOPS_T1_REQUESTS`, `SECOPS_T1_PERIOD`).
+- **Log stage:** requests over the threshold are recorded, none blocked. **Block stage:** they are blocked for `SECOPS_T1_TIMEOUT` (10 minutes by default).
+- **Needs:** Enterprise (the Log action on rate limiting rules) and Bot Management (the JA4 field and the bot score). Its parameters come from one row of `ev-security-events-joint`.
+
+### T2: Custom rule for one path and one signal
+
+- **Fits:** attack traffic on one path that a Cloudflare detection already scores, where the fingerprint varies (so T1 cannot pin it down).
+- **Rule:** a custom rule matching the host, the path (tight) and one of two fixed signals, each written in code with its own promotion:
+  - `waf_attack`: `cf.waf.score.class eq "attack"`, the requests WAF attack score rates 1–20. Promotes to **Block**. The `likely_attack` class (21–50) is left out: Cloudflare advises against blocking on it alone.
+  - `bot_score_low`: `cf.bot_management.score lt 30 and not cf.bot_management.verified_bot and not cf.bot_management.static_resource`, likely automated clients that are not verified bots such as search engines, on anything but static files. Promotes to **Managed Challenge**, as Cloudflare recommends for this score range; the case page warns that API and mobile clients cannot pass a challenge.
+- **Log stage:** matching requests are recorded. **Promotion:** they are blocked or challenged.
+- **Needs:** Enterprise (the Log action on custom rules), and the product behind the signal: WAF attack score (Business or higher), or Bot Management for the bot score.
+
+### T3: Run one managed rule in Log, then Block
+
+- **Fits:** a rule of the Cloudflare Managed Ruleset that targets the attack (for example a CVE named in a Zero Wire briefing) does not block on your zone: its default action is Log, your deployment runs the whole ruleset (or a tag) in Log, it is not enabled, or the events show it only logging. Code works out what the rule does on the zone from your deployment's ruleset, tag and rule overrides (`onZone` in `ev-zero-wire-rules`).
+- **Rule:** a separate execute rule, owned by the harness, that runs the Cloudflare Managed Ruleset with every rule disabled except that one, with the action Log. It runs exactly where your own deployment runs the ruleset: it copies the expression of your enabled execute rules (joined with `or` when there are several), and runs on all requests only when your own deployment does. Your own deployment is not touched.
+- **Log stage:** requests the managed rule matches are recorded. **Block stage:** the same rule blocks them.
+- **Observed matches:** `ev-impact` counts matches by the managed rule's ID, because that is the ID they carry. The count includes the matches your own deployment logs for the same rule, and the Block or Roll back choice says so.
+- **Refused when:**
+  - the ruleset is not the Cloudflare Managed Ruleset. OWASP Core rules only add to an anomaly score, so one of them run alone never acts;
+  - the ruleset is not deployed on the zone, or the evidence does not list every rule of the zone's managed rules phase or the expression of your deployment;
+  - your deployment's rule override for that rule disables it or sets its action. That is your team's decision about that rule, and the case says to change it there. A ruleset-wide or tag override (the whole ruleset in Log, say) is not: T3 may run the rule, and its expected impact says the rest of your deployment stays as it is;
+  - a harness rule already runs that managed rule.
+
+  When the managed rule already blocks on the zone, the specialists report the CVE as covered and recommend nothing. When it only logs, the case page says so first, with how many requests it let through (`ev-zero-wire-rule-matches`), whether or not T3 is allowed.
+- **Needs:** Enterprise (the Log action on managed rules), and the Cloudflare Managed Ruleset deployed on the zone.
+
+### T4: Skip one managed rule on one path (false positive)
+
+- **Fits:** a managed rule blocks legitimate requests to one path on one host, and one row of `ev-security-events-joint` shows that rule acting on that host and path.
+- **Rule:** a skip rule for that one managed rule on that host and exact path, placed just before your execute rule for the managed ruleset, with logging on. On Business and Enterprise, requests WAF attack score classifies as attacks are never skipped (`and cf.waf.score.class ne "attack"`). Every other managed rule still applies on that path, and the skipped rule still applies everywhere else.
+- **Applies at once.** This is the only template that loosens protection, so it has no Log stage: on approval the exception is live, and each skipped request is logged. After the observation window, the harness collects what it skipped (`ev-impact`) and offers a rollback. There is no Block stage; its next steps are rollback or expiry.
+- **Offered only** when the case is classified `false_positive`, and never for an attack.
+- **Needs:** managed rules on the zone; it works on any plan that has them (the attack guard needs Business or higher).
+
+### Which template a case gets
+
+1. Each specialist may recommend at most one template, and only those assigned to it: the traffic specialist T1 or T2, the configuration specialist T3 or T4, the exposure specialist T3, and the intelligence specialist none. A recommendation whose parameters fail validation is dropped, and the case page shows why. That includes a T1 or T2 aimed at allowlisted traffic (see [4. Validate](#4-validate)); the case page names the rules that skipped it.
+2. A recommendation must fit the case's classification: T1, T2 and T3 only for attacks (`exploit_attempt`, `credential_attack`, `api_abuse`, `automated_scanning`), T4 only for `false_positive`.
+3. The remaining recommendations are ordered narrowest first: T4, T3, T1, T2. The first one that `SECOPS_ALLOWED_TEMPLATES` allows and the zone's plan can run becomes the case's one proposal.
+4. When none is left, the case closes as `no_action` and says why: no specialist recommended a change, or which recommendation was passed over and why. The findings are still the report.
 
 ## Where the data lives
 
@@ -324,7 +382,7 @@ cases/<caseId>/v<version>/analyses/<specialist>.json   raw model output
 cases/<caseId>/v<version>/manifest.json                written last, when the package is sealed
 ```
 
-Evidence and the audit trail are what an approval was based on, so the harness keeps a closed case for `SECOPS_RETENTION_DAYS` days (180 by default; `0` keeps it forever). Admins listed in the gateway's `ADMINS` secret can delete a closed case from its page, and the daily upkeep deletes closed cases older than the retention period. [`retention.ts`](workers/orchestrator/src/retention.ts) does both the same way: it deletes the case's R2 objects (everything under `cases/<caseId>/`), then all of its D1 rows in one batch, which D1 runs as a transaction, together with one `audit_events` row (`deleted:<caseId>`, no `case_id`) that records the case ID, zone, trigger, outcome, dates, who deleted it and the counts. A case is kept while a Log rule it applied is still live, while an open expiry case is rolling back one of its rules, or while it holds the only applied rollback of a rule another existing case created; otherwise the daily expiry check would lose track of a rule on a zone. See Retention in the README.
+Evidence and the audit trail are what an approval was based on, so the harness keeps a closed case for `SECOPS_RETENTION_DAYS` days (180 by default; `0` keeps it forever). Admins listed in the gateway's `ADMINS` secret can delete a closed case from its page, and the daily upkeep deletes closed cases older than the retention period. [`retention.ts`](workers/orchestrator/src/retention.ts) does both the same way: it deletes the case's R2 objects (everything under `cases/<caseId>/`), then all of its D1 rows in one batch, which D1 runs as a transaction, together with one `audit_events` row (`deleted:<caseId>`, no `case_id`) that records the case ID, zone, trigger, outcome, dates, who deleted it and the counts. A case is kept while a Log rule it applied is still live, while an open expiry case is rolling back one of its rules, or while it holds the only applied rollback of a rule another existing case created; otherwise the daily expiry check would lose track of a rule on a zone. See [Retention](DEPLOYMENT.md#retention).
 
 ## Project layout and code tour
 
@@ -388,17 +446,39 @@ Each Worker has its own `cloudflare.config.ts` (the [`cf` CLI](https://developer
 
 To read the code in the order a case runs it: [`intake/webhook.ts`](workers/gateway/src/intake/webhook.ts) → [`orchestrator/src/index.ts`](workers/orchestrator/src/index.ts) (`openCase`) → [`workflow.ts`](workers/orchestrator/src/workflow.ts) → [`collect/index.ts`](workers/orchestrator/src/collect/index.ts) → [`cf-api/src/read.ts`](workers/cf-api/src/read.ts) → [`analyze/index.ts`](workers/orchestrator/src/analyze/index.ts) → [`validate.ts`](workers/orchestrator/src/validate.ts) → [`propose/index.ts`](workers/orchestrator/src/propose/index.ts) → [`ui/approvals.ts`](workers/gateway/src/ui/approvals.ts) → [`cf-api/src/changes.ts`](workers/cf-api/src/changes.ts).
 
+## How the guarantees are tested
+
+`npm run check` type checks, lints and runs every test offline with the [Workers Vitest integration](https://developers.cloudflare.com/workers/testing/vitest-integration/): each Worker runs in workerd with its real `cloudflare.config.ts`. The broker's Cloudflare API is mocked with MSW. The orchestrator talks to a fake broker over its real service binding, and its Workflow is driven with `introspectWorkflow`. The gateway verifies real RS256 Access tokens against a key generated in the test. Lint is type-aware oxlint, and fails on a promise nobody awaits.
+
+Each acceptance criterion of the build specification (section 8), and the tests that prove it:
+
+| Acceptance criterion | Evidence |
+|---|---|
+| Only the broker has Cloudflare API tokens; the orchestrator has no secret bindings | `test/architecture`: "puts Cloudflare API tokens in the broker only…", "keeps tokens out of the gateway and the orchestrator" |
+| Orchestrator and broker have no routes; `workersDev` and `previewUrls` are false | `test/architecture`: "keeps the broker and the orchestrator private…" |
+| Exactly one file calls a model, with no `tools` | `test/architecture`: "calls a model in exactly one place…"; `orchestrator/test/model.test.ts`: "uses JSON Mode through AI Gateway, with no tools" |
+| The broker refuses any write without a valid signed approval for that request, stage and proposal | `cf-api/test/apply.test.ts`: "refuses without a matching signed approval, and writes nothing" (bad signature, expired, rejected, wrong stage, wrong proposal, changed body…) |
+| Every write is preceded by a successful dry run of the identical body | `cf-api/test/apply.test.ts`: "dry-runs, then applies the identical body once…", "refuses a request that has not passed a dry run" |
+| Prompts and logs never contain token values or Access JWTs | `orchestrator/test/evidence.test.ts`: "removes credential-shaped values…"; `model.test.ts`: "sends only facts…"; `shared/test/log.test.ts`; `gateway/test/access.test.ts`: "never writes the Access token to the logs…" |
+| Uncited claims are dropped; a case without valid claims ends as `insufficient_evidence` | `orchestrator/test/validate.test.ts`; `workflow.test.ts`: "closes as insufficient_evidence when no claim survives validation…" |
+| `not_checked` items never support an absence claim | `orchestrator/test/validate.test.ts`: "accepts absence only from absence_supported evidence" and the `not_checked` cases |
+| A second case on the same zone waits for the lock | `cf-api/test/apply.test.ts`: "throws busy while another case holds the zone's lock…"; `zone-lock.test.ts` |
+| Drift between the baseline and the live version aborts the deploy | `cf-api/test/apply.test.ts`: "aborts on drift…"; `workflow.test.ts`: "fails the deploy, without writing, when the ruleset drifted…" |
+| Rollback only disables the harness rule, and keeps the rule as it was in `previous_json` | `cf-api/test/apply.test.ts`: "promotes a harness rule to Block, then a rollback disables exactly that rule"; `orchestrator/test/propose.test.ts`: "rolls back by disabling the rule and keeping it as previous_json" |
+| Approval timeouts leave the zone unchanged; promotion timeouts leave the rule in Log | `workflow.test.ts`: "treats an approval timeout as no…", "keeps the rule in Log when nobody promotes it in time" |
+| Approvals without a valid Access identity are rejected; a retried `apply()` never writes twice | `gateway/test/access.test.ts`, `decide.test.ts`: "signs the stored request as the Access user, never as a form field says"; `cf-api/test/apply.test.ts`: "returns the recorded result for a retried apply…" |
+
 ## Scaling, debugging and extending
 
 **Scaling**
 
 - **One Workflow instance per case.** Cases run independently and retry step by step. An instance waiting for a decision or sleeping through observation is `waiting`, which doesn't count toward [Workflows concurrency limits](https://developers.cloudflare.com/workflows/reference/limits/).
 - **Steps pass references.** Step results are size-limited and stored for replay, so collectors write to R2 and D1 and return only IDs.
-- **Bursts are bounded.** Repeated alerts fold into the open case, and at most three alert cases per zone are open at once.
+- **Bursts are bounded.** Repeated alerts fold into the open case, and at most three alert cases and three Threat Events cases per zone are open at once.
 - **The broker owns the API budget.** The Cloudflare API allows [1,200 requests per five minutes per user](https://developers.cloudflare.com/fundamentals/api/reference/limits/). Security events are one GraphQL request per case. HTTP 429 and 5xx become retryable errors, and Workflow retries back off exponentially.
 - **Reads are bounded.** Windows are at most 7 days, API responses at most 4 MiB, read as a stream with the limit enforced while reading.
 - **Changes serialize per zone, not globally.** Each zone has its own Durable Object.
-- **The case list stays fast as it grows.** It is keyset-paged on `(created_at, id)` in both directions, never by offset; status, zone and trigger filters have their own indexes; and the match count stops at 10,000, so a list view never counts an unbounded table. Free-text search matches case and zone ID prefixes and any part of the reference or the opener; past a few hundred thousand cases, move it to an FTS5 table. A D1 export [cannot include virtual tables](https://developers.cloudflare.com/d1/best-practices/import-export-data/) such as FTS5, so the backup in the README would then need to drop the table before an export and rebuild it after.
+- **The case list stays fast as it grows.** It is keyset-paged on `(created_at, id)` in both directions, never by offset; status, zone and trigger filters have their own indexes; and the match count stops at 10,000, so a list view never counts an unbounded table. Free-text search matches case and zone ID prefixes and any part of the reference or the opener; past a few hundred thousand cases, move it to an FTS5 table. A D1 export [cannot include virtual tables](https://developers.cloudflare.com/d1/best-practices/import-export-data/) such as FTS5, so the [backup](DEPLOYMENT.md#backup-and-restore) would then need to drop the table before an export and rebuild it after.
 
 **Debugging**
 
@@ -412,7 +492,6 @@ To read the code in the order a case runs it: [`intake/webhook.ts`](workers/gate
 - A new evidence source: one file in `collect/`, one read method in the broker, and a migration if it is a new `source` value (D1 checks it).
 - A new analysis angle: one definition in `analyze/specialists/`.
 - A new kind of change: one template in `propose/templates/`, its parameters in `catalog.ts`, and the keys it needs in the broker's policy.
-- Tests run offline with the [Workers Vitest integration](https://developers.cloudflare.com/workers/testing/vitest-integration/): the broker against MSW, the Workflow with `introspectWorkflow` and a fake broker over the real service binding.
 
 ## Feeding the harness
 

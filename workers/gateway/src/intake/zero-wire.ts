@@ -241,7 +241,7 @@ function briefingStep(view: ZeroWireFormView): { content: SafeHtml; usable: bool
 
 	if (!view.briefings.ok) {
 		return {
-			content: html`${head}<div class="banner bad"><div>Could not list the Zero Wire briefings: ${view.briefings.reason}</div><div class="muted">The broker reads them from the Radar API with its read token, which needs <strong>Account › Radar: Read</strong>. See API tokens in the README.</div></div>`,
+			content: html`${head}<div class="banner bad"><div>Could not list the Zero Wire briefings: ${view.briefings.reason}</div><div class="muted">The broker reads them from the Radar API with its read token, which needs <strong>Account › Radar: Read</strong>. See API tokens in DEPLOYMENT.md.</div></div>`,
 			usable: false,
 			page: 1,
 		};
