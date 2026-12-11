@@ -539,7 +539,6 @@ describe("Zero Wire rule names to managed rule IDs", () => {
 				summary: { slug: "php", cveListed: true },
 			});
 			expect((await fakeBroker().__calls("global")).filter((c) => c.method === "radarBriefing").at(-1)).toMatchObject({ slug: "php" });
-			expect((await fakeBroker().__calls("global")).some((c) => c.method === "zeroWireBriefing")).toBe(false);
 		});
 
 		it("records the briefing and the CVE record as not_checked, with the reason, when Radar does not return them", async () => {

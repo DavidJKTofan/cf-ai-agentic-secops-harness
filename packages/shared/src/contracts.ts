@@ -95,16 +95,6 @@ export interface RuleMatchesQuery {
 }
 
 /**
- * One item of Radar's Zero Wire JSON Feed, exactly as fetched (schema:
- * https://radar.cloudflare.com/zero-wire/feed/schema.json). Untrusted: the collector
- * checks every field it uses.
- * @deprecated Returned only by the deprecated `zeroWireBriefing`; use `RadarBriefing`.
- */
-export interface ZeroWireFeedItem {
-	[field: string]: unknown;
-}
-
-/**
  * radarBriefings: which Zero Wire briefings to list. `cve` keeps the briefings that cover
  * that CVE; `query` searches their text and tags by meaning and keywords (2–200
  * characters). Without either, the newest are listed. `limit` is 1–100 (default 50).
@@ -228,12 +218,6 @@ export interface BrokerRpc {
 	ipIntel(ip: string): Promise<ReadResult>;
 	asnIntel(asn: number): Promise<ReadResult>;
 	threatEvents(query: ThreatEventsQuery): Promise<ReadResult<ThreatEventsBody>>;
-	/**
-	 * @deprecated Reads the public JSON Feed. Orchestrators from this release call
-	 * `radarBriefing`; this stays for one deploy so the previous orchestrator keeps working
-	 * while the Workers deploy one at a time.
-	 */
-	zeroWireBriefing(url: string): Promise<ReadResult<ZeroWireFeedItem>>;
 	/** Zero Wire briefings from the Radar API, newest update first. */
 	radarBriefings(query: RadarBriefingsQuery): Promise<ReadResult<RadarBriefingsBody>>;
 	/** One Zero Wire briefing from the Radar API, by its slug. */
@@ -256,7 +240,6 @@ export const BROKER_METHODS = [
 	"ipIntel",
 	"asnIntel",
 	"threatEvents",
-	"zeroWireBriefing",
 	"radarBriefings",
 	"radarBriefing",
 	"radarCve",

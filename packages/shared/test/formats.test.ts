@@ -1,14 +1,14 @@
 import { describe, expect, it } from "vite-plus/test";
 import { assertMaxDuration, parseDuration } from "../src/duration.ts";
 import { BROKER_ERROR_CODES, BrokerError, brokerErrorCode, isRetryableBrokerError } from "../src/errors.ts";
-import { isIp, isZeroWireBriefingSlug, isZeroWireUrl, JA4, parseZoneList, radarCveUrl, SAFE_PATH, ZERO_WIRE_FEED_URL, zeroWireBriefingUrl, zeroWireSlug } from "../src/formats.ts";
+import { isIp, isZeroWireBriefingSlug, isZeroWireUrl, JA4, parseZoneList, radarCveUrl, SAFE_PATH, zeroWireBriefingUrl, zeroWireSlug } from "../src/formats.ts";
 
 describe("isZeroWireUrl", () => {
 	it.each([
 		"https://radar.cloudflare.com/zero-wire",
 		"https://radar.cloudflare.com/zero-wire/cve-2026-12345",
 		"https://radar.cloudflare.com/security/zero-wire/linux-ipv4-tcp-use-after-free",
-		ZERO_WIRE_FEED_URL,
+		"https://radar.cloudflare.com/zero-wire/feed?format=json",
 	])("accepts %s", (url) => expect(isZeroWireUrl(url)).toBe(true));
 
 	it.each([
@@ -38,7 +38,7 @@ describe("zeroWireSlug", () => {
 		"https://radar.cloudflare.com/zero-wire",
 		"https://radar.cloudflare.com/zero-wire/",
 		"https://radar.cloudflare.com/zero-wire/rss",
-		ZERO_WIRE_FEED_URL,
+		"https://radar.cloudflare.com/zero-wire/feed?format=json",
 		"https://radar.cloudflare.com/zero-wire/a/b",
 		"https://radar.cloudflare.com/zero-wire/x?y=1",
 		"https://radar.cloudflare.com/zero-wire/x#top",

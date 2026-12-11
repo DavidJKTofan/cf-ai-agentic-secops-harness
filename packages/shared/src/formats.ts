@@ -21,12 +21,6 @@ export const ZERO_WIRE_PREFIX = "https://radar.cloudflare.com/zero-wire";
 /** Cloudflare docs link to briefings under /security/zero-wire/, which redirects to /zero-wire/. */
 const ZERO_WIRE_SECURITY_PREFIX = "https://radar.cloudflare.com/security/zero-wire";
 /**
- * Radar's Zero Wire JSON Feed (https://radar.cloudflare.com/zero-wire/feed/schema.json).
- * @deprecated The broker reads briefings from the Radar API (`radarBriefing`). Kept only
- * for the deprecated `zeroWireBriefing` read, until the next deploy removes it.
- */
-export const ZERO_WIRE_FEED_URL = "https://radar.cloudflare.com/zero-wire/feed?format=json";
-/**
  * A Zero Wire briefing's slug as the Radar API defines it (`GET
  * /radar/zero_wire/briefings/{slug}`): lowercase words joined by single hyphens, at most
  * 200 characters. The slug never changes once a briefing is published.
