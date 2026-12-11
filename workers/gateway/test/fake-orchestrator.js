@@ -23,8 +23,11 @@ const decideResults = new Map();
 /** caseId → DeleteCaseResult */
 const deleteResults = new Map();
 
-/** Two briefings as the broker lists them; one title is hostile, as any briefing text may be. */
-const BRIEFINGS = [
+/** A day `n` days before today (UTC), as Radar dates briefings. Read at call time: the clock is frozen outside a request. */
+const daysAgo = (n) => new Date(Date.now() - n * 86_400_000).toISOString().slice(0, 10);
+
+/** Two briefings updated in the last 7 days, as the broker lists them; one title is hostile, as any briefing text may be. */
+const briefings = () => [
 	{
 		slug: "nginx2root",
 		title: `nginx <script>alert("x")</script> root`,
@@ -33,8 +36,8 @@ const BRIEFINGS = [
 		summary: "A flaw in nginx.",
 		mainAction: "PATCH",
 		mitigationAvailable: true,
-		datePublished: "2026-11-18",
-		dateModified: "2026-11-18",
+		datePublished: daysAgo(20),
+		dateModified: daysAgo(2),
 	},
 	{
 		slug: "citrix-netscaler-adc-gateway-memory-flaws",
@@ -44,8 +47,8 @@ const BRIEFINGS = [
 		summary: "",
 		mainAction: null,
 		mitigationAvailable: false,
-		datePublished: "2026-12-10",
-		dateModified: "2026-12-10",
+		datePublished: daysAgo(1),
+		dateModified: daysAgo(1),
 	},
 ];
 const zeroWireDefaults = () => ({ briefings: null, zones: [] });
@@ -220,7 +223,7 @@ export default class FakeCases extends WorkerEntrypoint {
 		calls.push({ method: "listZeroWireBriefings", query });
 		if (zeroWire.briefings) return zeroWire.briefings;
 		// Like Radar: a CVE filters to the briefings that cover it, a query searches the titles.
-		const matches = BRIEFINGS.filter((b) => (!query?.cve || b.cves.includes(query.cve)) && (!query?.query || b.title.includes(query.query)));
+		const matches = briefings().filter((b) => (!query?.cve || b.cves.includes(query.cve)) && (!query?.query || b.title.includes(query.query)));
 		const request = "GET /radar/zero_wire/briefings";
 		return { request, sourceVersion: null, collectedAt: new Date().toISOString(), available: true, body: { briefings: matches, totalCount: matches.length } };
 	}

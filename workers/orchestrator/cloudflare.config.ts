@@ -56,8 +56,8 @@ export default defineConfig({
 			T1_REQUESTS: bindings.text(setting("SECOPS_T1_REQUESTS", "30")),
 			T1_PERIOD: bindings.text(setting("SECOPS_T1_PERIOD", "60")),
 			T1_TIMEOUT: bindings.text(setting("SECOPS_T1_TIMEOUT", "600")),
-			// Closed cases older than this many days are deleted, with their evidence, by the daily upkeep. Empty or 0: never.
-			RETENTION_DAYS: bindings.text(setting("SECOPS_RETENTION_DAYS", "")),
+			// Closed cases older than this many days are deleted, with their evidence, by the daily upkeep. 0: never.
+			RETENTION_DAYS: bindings.text(setting("SECOPS_RETENTION_DAYS", "180")),
 			// Reject approvals by the person who opened the case.
 			FOUR_EYES: bindings.text(setting("SECOPS_FOUR_EYES", "true")),
 		},

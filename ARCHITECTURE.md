@@ -324,7 +324,7 @@ cases/<caseId>/v<version>/analyses/<specialist>.json   raw model output
 cases/<caseId>/v<version>/manifest.json                written last, when the package is sealed
 ```
 
-Nothing is deleted automatically unless you set `SECOPS_RETENTION_DAYS`: evidence and the audit trail are what an approval was based on. Admins listed in the gateway's `ADMINS` secret can delete a closed case from its page, and with `SECOPS_RETENTION_DAYS` set the daily upkeep deletes closed cases older than that. [`retention.ts`](workers/orchestrator/src/retention.ts) does both the same way: it deletes the case's R2 objects (everything under `cases/<caseId>/`), then all of its D1 rows in one batch, which D1 runs as a transaction, together with one `audit_events` row (`deleted:<caseId>`, no `case_id`) that records the case ID, zone, trigger, outcome, dates, who deleted it and the counts. A case is kept while a Log rule it applied is still live, while an open expiry case is rolling back one of its rules, or while it holds the only applied rollback of a rule another existing case created; otherwise the daily expiry check would lose track of a rule on a zone. See Retention in the README.
+Evidence and the audit trail are what an approval was based on, so the harness keeps a closed case for `SECOPS_RETENTION_DAYS` days (180 by default; `0` keeps it forever). Admins listed in the gateway's `ADMINS` secret can delete a closed case from its page, and the daily upkeep deletes closed cases older than the retention period. [`retention.ts`](workers/orchestrator/src/retention.ts) does both the same way: it deletes the case's R2 objects (everything under `cases/<caseId>/`), then all of its D1 rows in one batch, which D1 runs as a transaction, together with one `audit_events` row (`deleted:<caseId>`, no `case_id`) that records the case ID, zone, trigger, outcome, dates, who deleted it and the counts. A case is kept while a Log rule it applied is still live, while an open expiry case is rolling back one of its rules, or while it holds the only applied rollback of a rule another existing case created; otherwise the daily expiry check would lose track of a rule on a zone. See Retention in the README.
 
 ## Project layout and code tour
 
@@ -346,7 +346,7 @@ workers/gateway/src/
   security-headers.ts   the Content Security Policy and other headers on every response
   cases-client.ts       the CASES service binding, typed by CasesRpc
   intake/webhook.ts     the Notifications webhook, alert-payload.ts parses it
-  intake/zero-wire.ts   the analyst form: pick a briefing and zones
+  intake/zero-wire.ts   the analyst form: pick a briefing (the last 7 days, 5 per page; a search covers every date) and zones
   intake/schedule.ts    the weekly and daily Cron Triggers
   notify.ts             the notification queue consumer: posts to NOTIFY_WEBHOOK_URL
   ui/                   server-rendered HTML, no JavaScript; approvals.ts signs decisions, delete.ts deletes cases,

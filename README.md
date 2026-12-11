@@ -53,7 +53,7 @@ flowchart TB
 
 Every case is one [Workflow](https://developers.cloudflare.com/workflows/) instance. Alert, Zero Wire and weekly cases run these stages; expiry cases (stage 9) skip the analysis. The numbers match [ARCHITECTURE.md](ARCHITECTURE.md#a-case-stage-by-stage).
 
-1. **Intake.** A Notifications webhook, an analyst's Zero Wire form or the weekly Cron opens a case. Repeated alerts fold into the open case. On the Zero Wire form the analyst picks a briefing from the list the Radar API returns (searchable by CVE ID or keywords) and ticks managed zones: no URL or zone ID to type.
+1. **Intake.** A Notifications webhook, an analyst's Zero Wire form or the weekly Cron opens a case. Repeated alerts fold into the open case. On the Zero Wire form the analyst picks a briefing from the list the Radar API returns and ticks managed zones: no URL or zone ID to type. Without a search the list shows the briefings updated in the last 7 days, five to a page, and links to [Zero Wire](https://radar.cloudflare.com/zero-wire) for the rest; a search by CVE ID or keywords covers every date.
 2. **Collect.** One step per source (security events, traffic baseline, rulesets, IP and ASN intel, Threat Events, the Zero Wire briefing and the CVE's record from the Radar API, the managed rule IDs of the WAF rules the briefing names, and how often each of those rules matched). Each item is redacted, stored once in R2 with its SHA-256, and indexed in D1 with a status: `match`, `no_match`, `absence_supported` or `not_checked`. `not_checked` never counts as "nothing found".
 3. **Analyze.** Four specialists (traffic, configuration, intelligence, exposure) run in parallel in the orchestrator, each a single JSON Mode model call with no tools. They see only the case context and evidence facts, delimited as untrusted data: see [What the AI models see](#what-the-ai-models-see).
 4. **Validate.** Code, not a model, drops every claim that cites nothing, cites an unknown item, relies on `not_checked` evidence, or claims absence without `absence_supported` evidence. Template parameters must appear in the cited evidence, and those that must hold together (a host, a path and a fingerprint, say) in one row of it. A rate limit or custom rule (T1, T2) is dropped when at least half the security events for its host and path (and JA4) were let through by the zone's own rules (`skip`, `bypass` or `allow`): that traffic is the team's allowlist, not an attack. Synthesis is deterministic.
@@ -61,7 +61,7 @@ Every case is one [Workflow](https://developers.cloudflare.com/workflows/) insta
 6. **Approve.** A person reviews the evidence, the exact request and a diff in the gateway UI. The gateway signs the decision with `APPROVAL_KEY`, and approvers hear about it in their chat.
 7. **Apply in Log.** The broker verifies the signature again, takes the zone's lock, checks for drift and creates the rule.
 8. **Observe, then promote or roll back.** After the observation window, both next steps are rendered and dry-run. A second signed decision promotes the rule to Block (Managed Challenge for a T2 bot-score rule) or rolls it back. Timeouts never escalate.
-9. **Expire and upkeep.** A daily Cron opens an expiry case for every harness rule past its expiry; disabling it needs a signed approval too. The same run closes open cases whose Workflow ended without closing them, and, with retention set, deletes old closed cases.
+9. **Expire and upkeep.** A daily Cron opens an expiry case for every harness rule past its expiry; disabling it needs a signed approval too. The same run closes open cases whose Workflow ended without closing them, and deletes closed cases past the retention period (180 days by default).
 
 ## The privilege split
 
@@ -101,7 +101,7 @@ A fresh deploy changes nothing:
 - **Broker:** `BROKER_MODE=read_only` and no managed zones, so every read is refused and collectors record `not_checked`.
 - **Orchestrator:** proposals are off (`report_only`), no templates are allowed, and four-eyes is on.
 - **Gateway:** it has no hostname, and with no Access audience configured every UI request is refused. No zones are scheduled.
-- **Retention:** nothing is deleted automatically, and nobody can delete cases from the UI until you list admins.
+- **Retention:** the daily upkeep deletes closed cases 180 days after they closed (`SECOPS_RETENTION_DAYS`; `0` keeps them), and nobody can delete cases from the UI until you list admins. Deleting a case never changes a zone.
 
 ## Repository layout
 
@@ -145,7 +145,7 @@ npm run dev
 
 This applies the orchestrator's D1 migrations to its local database, then starts the broker (port 5174), the orchestrator (5175) and the gateway (http://localhost:5173), each once the one before it is listening. The gateway simulates Access with the identity `analyst@example.com` (set `SECOPS_DEV_ACCESS_EMAIL` to change it). Wait for "All three Workers are up". The orchestrator takes about 20 seconds to connect to Workers AI. On the first run after an install or a config change, Vite optimizes dependencies, and calls between the Workers fail with "Network connection lost" for up to a minute more; the script waits that out. If you restart one Worker, restart all three.
 
-Open a Zero Wire case from the UI to follow one end to end. The form lists briefings only when the broker has a `CF_READ_TOKEN` with Radar Read in `workers/cf-api/.dev.vars`, and zones only when `SECOPS_MANAGED_ZONES` is set when you run `npm run dev`; otherwise it says what is missing. Without the other read permissions, the broker refuses those reads, so those evidence items are `not_checked`. The specialists then skip the model call, and the case ends as `insufficient_evidence`. Local Explorer at http://localhost:5175/cdn-cgi/local/explorer shows the Workflow instance with each step, and the local D1 database (`DB-secops-orchestrator`).
+Open a Zero Wire case from the UI to follow one end to end. The form lists briefings only when the broker has a `CF_READ_TOKEN` with Radar Read in `workers/cf-api/.dev.vars`, and zones only when `SECOPS_MANAGED_ZONES` is set when you run `npm run dev`; otherwise it says what is missing. Without the other read permissions, the broker refuses those reads, so those evidence items are `not_checked`. The specialists then skip the model call, and the case ends as `insufficient_evidence`. [Local Explorer](https://developers.cloudflare.com/workers/local-development/local-explorer/) at http://localhost:5175/cdn-cgi/local/explorer shows the Workflow instance with each step, the local D1 database and the evidence in R2. The broker's (port 5174) shows each zone's lock, and the gateway's (5173) runs the Cron Triggers on demand. [AGENTS.md](AGENTS.md#troubleshooting) lists what each shows, and how to run one test.
 
 ## Deploy with the cf CLI
 
@@ -270,7 +270,7 @@ Build variables (set when building; unset or empty means the default):
 
 | Variable | Worker | Default | Meaning |
 |---|---|---|---|
-| `SECOPS_MANAGED_ZONES` | broker | empty | Comma-separated zone IDs the harness may read and change |
+| `SECOPS_MANAGED_ZONES` | broker | empty | Comma-separated zone IDs the harness may read and change. They are the zones **New Zero Wire case** offers; to add one, add its ID here, give the API tokens access to it, and redeploy |
 | `SECOPS_ACCOUNT_ID` | broker, gateway | empty | Needed for Intel and Threat Events reads. The gateway uses it only so dashboard links open this account directly instead of the account picker |
 | `SECOPS_BROKER_MODE` | broker | `read_only` | `read_only` → `dry_run` → `apply` |
 | `SECOPS_MAX_CHANGES_PER_ZONE_PER_HOUR` | broker | `3` | Change budget per zone (at most 20); rollbacks are always allowed |
@@ -288,7 +288,7 @@ Build variables (set when building; unset or empty means the default):
 | `SECOPS_T1_PERIOD` | orchestrator | `60` | T1's counting period in seconds; one of the [periods the API accepts](https://developers.cloudflare.com/waf/rate-limiting-rules/parameters/) (10, 15, 20, 30, 40, 45, 60, 90, 120, 180, 240, 300, 480, 600, 900, 1200, 1800, 2400, 3600, 65535, 86400; your plan may allow fewer, and the dry run refuses the rest) |
 | `SECOPS_T1_TIMEOUT` | orchestrator | `600` | How long T1 blocks a fingerprint once promoted, in seconds; same values as the period |
 | `SECOPS_FOUR_EYES` | orchestrator, gateway | `true` | Whoever opened a case cannot approve it. It covers Zero Wire cases, which a person opens; alert, scheduled and expiry cases are opened by the harness, so one approver suffices for them either way. The gateway reads it only to show the right hint |
-| `SECOPS_RETENTION_DAYS` | orchestrator | empty | Delete closed cases, with their evidence, this many days after they closed (1–3650). Empty or `0` means never. See [Retention](#retention) |
+| `SECOPS_RETENTION_DAYS` | orchestrator | `180` | Delete closed cases, with their evidence, this many days after they closed (1–3650). `0` means never. See [Retention](#retention) |
 | `SECOPS_GATEWAY_HOSTNAME` | gateway | empty | Custom domain for the gateway; empty means no public hostname |
 | `SECOPS_TEAM_DOMAIN` | gateway | empty | Access team domain |
 | `SECOPS_ACCESS_AUD` | gateway | empty | Access application AUD tag; empty refuses every UI request |
@@ -407,17 +407,19 @@ These depend on a real account and were not exercised by the offline tests. The 
 - Rotate the API tokens and `APPROVAL_KEY` before they expire, and review token permissions whenever the scope changes.
 - Whoever can deploy the broker controls what it does: deploy through reviewed CI with a token scoped to these Workers.
 - Watch `secops-notifications-dlq` in the dashboard's Queues view: messages there are notifications nobody received.
-- Two Cron Triggers run on the gateway: the weekly review (Mondays 06:00 UTC) and the daily upkeep (05:00 UTC), which opens expiry cases, closes open cases whose Workflow ended without closing them (for example an instance you terminated by hand), and, with `SECOPS_RETENTION_DAYS` set, deletes old closed cases. A failed run fails the invocation, so it shows in the dashboard's Cron events, and sends an `upkeep_failed` notification.
+- Two Cron Triggers run on the gateway: the weekly review (Mondays 06:00 UTC) and the daily upkeep (05:00 UTC), which opens expiry cases, closes open cases whose Workflow ended without closing them (for example an instance you terminated by hand), and deletes closed cases older than `SECOPS_RETENTION_DAYS` (180 days by default). A failed run fails the invocation, so it shows in the dashboard's Cron events, and sends an `upkeep_failed` notification.
 - Alerts and Threat Events open at most three cases per zone at a time. Further alerts for that zone are answered with 202 and logged in the gateway's logs (`alert not opened`), so an alert storm cannot flood the case list or the model.
 
 ### Retention
 
-Evidence in R2, and the cases, approvals and audit trail in D1, are what each approval was based on, so how long to keep them is your decision. Nothing is deleted until you choose to. There are two ways to delete, and both remove the same data:
+Evidence in R2, and the cases, approvals and audit trail in D1, are what each approval was based on, so how long to keep them is your decision. By default the harness keeps a closed case for 180 days. There are two ways to delete, and both remove the same data:
 
 - **One case, from the UI.** List the people who may delete, comma-separated, in the gateway's `ADMINS` secret: `npx cf workers secrets update ADMINS --worker secops-gateway`. They see **Delete case** on every closed case. The delete page shows what will be removed, and the admin types the case's short ID to confirm.
-- **Everything older than N days.** Set `SECOPS_RETENTION_DAYS`. The daily upkeep then deletes closed cases that closed longer ago than that, up to 25 per run. Choose at least `SECOPS_RULE_TTL_DAYS`, and as long as your audit policy requires.
+- **Everything older than N days.** The daily upkeep deletes closed cases that closed more than `SECOPS_RETENTION_DAYS` days ago (180 by default), up to 25 per run. Set it to as long as your audit policy requires, and at least `SECOPS_RULE_TTL_DAYS`; set `0` to keep every case.
 
-Deleting a case removes the case, its evidence items and every object under `cases/<caseId>/` in `secops-evidence`, its analyses, proposals, decisions and audit events. One audit record remains: the case ID, zone, trigger, outcome and dates, who deleted it (or `retention`) and when, and how much was removed. It holds nothing the case collected and no one's notes. With `SECOPS_RETENTION_DAYS` set, these records are themselves deleted once they are older than the retention period.
+  **Upgrading a deployment that left `SECOPS_RETENTION_DAYS` empty?** Empty used to mean never; it now means 180 days, so the first daily upkeep after the deploy deletes closed cases older than that. Set `SECOPS_RETENTION_DAYS=0` before you deploy to keep them.
+
+Deleting a case removes the case, its evidence items and every object under `cases/<caseId>/` in `secops-evidence`, its analyses, proposals, decisions and audit events. One audit record remains: the case ID, zone, trigger, outcome and dates, who deleted it (or `retention`) and when, and how much was removed. It holds nothing the case collected and no one's notes. Unless `SECOPS_RETENTION_DAYS` is `0`, these records are themselves deleted once they are older than the retention period.
 
 Deleting a case never changes a zone. To keep the harness from losing track of a rule, a case is kept, both from the UI and from the daily purge, while:
 

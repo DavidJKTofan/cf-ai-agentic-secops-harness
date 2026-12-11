@@ -261,8 +261,40 @@ label.choice:hover { background: var(--surface-2); }
 label.choice input { width: auto; margin: .2rem 0 0; }
 label.choice.disabled { opacity: .6; }
 .choice-body { display: grid; gap: .2rem; min-width: 0; }
-.choice-title { font-weight: 600; }
-.choice-tags { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
+.choice-title { font-weight: 600; overflow-wrap: anywhere; }
+
+/* New Zero Wire case: numbered steps; on wide screens the briefings on the left, zones and submit beside them. */
+.lede { max-width: 52rem; }
+.new-case { display: grid; gap: 1rem; align-items: start; }
+.step { display: grid; gap: .85rem; margin: 0; min-width: 0; }
+.step > * { margin: 0; }
+.step form.search { margin: 0; max-width: none; }
+.step-head { display: flex; align-items: center; gap: .6rem; }
+.step-head h2 { margin: 0; font-size: 1.05rem; }
+.step-num { display: inline-grid; place-items: center; width: 1.6rem; height: 1.6rem; border-radius: 50%; background: var(--accent); color: var(--accent-fg); font-weight: 700; font-size: .85rem; flex: none; }
+.step-note { font-size: .85rem; margin-top: -.35rem; }
+.step .list-meta { margin: 0; }
+fieldset.briefings { border: 0; padding: 0; margin: 0; min-width: 0; display: grid; gap: .5rem; }
+label.briefing { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .75rem; align-items: start; padding: .75rem .9rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); font-size: .875rem; font-weight: 400; cursor: pointer; transition: border-color .15s, background-color .15s; }
+label.briefing:hover { border-color: color-mix(in srgb, var(--accent) 50%, var(--line)); }
+label.briefing:has(input:checked) { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); background: color-mix(in srgb, var(--accent) 7%, var(--surface)); }
+label.briefing:has(input:focus-visible) { outline: 2px solid var(--link); outline-offset: 2px; }
+label.briefing.disabled { opacity: .6; cursor: not-allowed; }
+label.briefing input { width: auto; margin: .2rem 0 0; accent-color: var(--accent); }
+.briefing-body { display: grid; gap: .4rem; min-width: 0; }
+.briefing-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: .15rem .75rem; }
+.briefing-title { font-weight: 650; font-size: .95rem; line-height: 1.35; overflow-wrap: anywhere; }
+.briefing-date { color: var(--muted); font-size: .78rem; white-space: nowrap; }
+.briefing-summary { color: var(--muted); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+.briefing-tags { display: flex; flex-wrap: wrap; gap: .35rem .5rem; align-items: center; }
+.briefing-note { color: var(--muted); font-size: .8rem; }
+.cve-list { display: inline-flex; flex-wrap: wrap; gap: .3rem; align-items: center; }
+.cve-list code { padding: .05rem .4rem; border-radius: 6px; border: 1px solid var(--line); background: var(--code); font-size: .75rem; white-space: nowrap; }
+.cve-list code.case-cve { border-color: var(--accent); }
+@media (min-width: 1100px) {
+	.new-case { grid-template-columns: minmax(0, 1fr) minmax(19rem, 25rem); }
+	.step-side { position: sticky; top: 5rem; }
+}
 form.decide { display: flex; flex-wrap: wrap; gap: .5rem; align-items: end; margin-top: 1rem; }
 form.decide label { flex: 1 1 16rem; }
 form.filters { display: grid; gap: .75rem; grid-template-columns: minmax(14rem, 2.2fr) repeat(4, minmax(9rem, 1fr)) auto; align-items: end; }

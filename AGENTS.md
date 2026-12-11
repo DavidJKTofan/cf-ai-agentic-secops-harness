@@ -76,6 +76,30 @@ The project uses the [`cf` CLI](https://developers.cloudflare.com/cf/) and a `cl
 
 Tests run offline in workerd through the [Workers Vitest integration](https://developers.cloudflare.com/workers/testing/vitest-integration/), with each Worker's real `cloudflare.config.ts`: the broker against MSW, the orchestrator against a fake broker over its real service binding, the Workflow through `introspectWorkflow`. Add or update a test with every behavior change. The README's Testing table cites tests by name: keep the names in step.
 
+## Troubleshooting
+
+**A failing test.** Run one file, or one test by name, from the Worker's folder. It runs in workerd with that Worker's real configuration, the same as `npm test`:
+
+```bash
+cd workers/gateway
+npx vitest run test/ui.test.ts -t "Zero Wire form"
+```
+
+- `console.log` in a test or in Worker code prints to the terminal. Remove it before you finish; Worker code logs with `log` from `@secops/shared`.
+- Lines such as `uncaught exception … Error: broker unreachable` come from tests that make a fake fail on purpose (`__fail`). Only a failed test counts.
+- To see what a Worker sent, read its fake's calls: `fake().__calls()` in the gateway (`test/fake-orchestrator.js`), `fakeBroker().__calls(…)` in the orchestrator (`test/fake-broker.js`). The broker's tests answer the Cloudflare API with MSW (`test/fake-cloudflare.ts`).
+- A type error about `Env` after a binding change means `npm run types` has not run.
+
+**A running Worker.** Start all three with `npm run dev`. Each Worker's logs appear in that terminal, prefixed `[gateway]`, `[orchestrator]` or `[cf-api]`, as JSON lines: search for the `caseId`. Each dev server also serves [Local Explorer](https://developers.cloudflare.com/workers/local-development/local-explorer/) at `/cdn-cgi/local/explorer`, for that Worker's local bindings. It is on by default with the Vite plugin. It is a dev-server feature: tests do not use it.
+
+| Worker | Local Explorer | What to look at |
+|---|---|---|
+| orchestrator | http://localhost:5175/cdn-cgi/local/explorer | `SecOpsCase` Workflow instances with their status and step history, and a retry for a failed one. The local D1 database (binding `DB`), with a SQL console. The `secops-evidence` R2 objects under `cases/<caseId>/` |
+| broker | http://localhost:5174/cdn-cgi/local/explorer | Each zone's `ZoneChangeLock` Durable Object and its SQLite tables: `lock`, `applied`, `change_log`, `dry_runs` |
+| gateway | http://localhost:5173/cdn-cgi/local/explorer | Cron Triggers: run the weekly review (`0 6 * * MON`) or the daily upkeep (`0 5 * * *`) on demand. Local Cron Triggers never fire on their own |
+
+Its JSON API, for scripts and agents, is at `/cdn-cgi/local/explorer/api`. Edits there change only local data, never your account.
+
 ## Writing docs
 
-Short, plain sentences. Name the file, setting or evidence ID exactly. Say what the harness does, not what it might do. Update the README and ARCHITECTURE.md with the code they describe.
+Short, plain sentences. Name the file, setting or evidence ID exactly. Say what the harness does, not what it might do. Keep every Markdown file accurate (README.md, ARCHITECTURE.md and this file): update them in the same change as the code they describe, and check them before you finish.

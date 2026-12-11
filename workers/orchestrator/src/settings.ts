@@ -109,15 +109,19 @@ export function readCaseSettings(env: CaseEnvVars): CaseSettings {
 	};
 }
 
+/** SECOPS_RETENTION_DAYS when it is unset or empty. */
+export const DEFAULT_RETENTION_DAYS = 180;
+
 /**
  * SECOPS_RETENTION_DAYS: closed cases older than this many days are deleted by the daily
- * upkeep. Empty or "0" turns retention off (the default: nothing is deleted automatically).
+ * upkeep. Unset or empty means DEFAULT_RETENTION_DAYS (180); "0" turns retention off.
  * An invalid value throws, so the daily run fails loudly instead of deleting the wrong cases.
  */
 export function parseRetentionDays(raw: string | undefined): number | null {
 	const text = raw?.trim() ?? "";
-	if (text === "" || text === "0") return null;
+	if (text === "") return DEFAULT_RETENTION_DAYS;
+	if (text === "0") return null;
 	const days = /^\d+$/.test(text) ? Number.parseInt(text, 10) : Number.NaN;
-	if (!Number.isInteger(days) || days < 1 || days > 3650) throw new Error("RETENTION_DAYS must be empty, 0 (off), or a whole number of days between 1 and 3650");
+	if (!Number.isInteger(days) || days < 1 || days > 3650) throw new Error(`RETENTION_DAYS must be empty (${DEFAULT_RETENTION_DAYS}), 0 (off), or a whole number of days between 1 and 3650`);
 	return days;
 }

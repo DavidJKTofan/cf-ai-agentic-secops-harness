@@ -41,7 +41,7 @@ const SECTIONS: Section[] = [
 			{
 				id: "retention",
 				term: "Retention",
-				body: html`<p>Off by default: nothing is deleted automatically. With <code>SECOPS_RETENTION_DAYS</code> set, the daily upkeep deletes closed cases that closed longer ago than that, the same way an admin would, and the deletion records older than that. Cases kept for the reasons above are retried each day.</p>`,
+				body: html`<p>The daily upkeep deletes closed cases that closed more than <code>SECOPS_RETENTION_DAYS</code> days ago (180 by default; <code>0</code> turns it off), the same way an admin would, and the deletion records older than that. Cases kept for the reasons above are retried each day.</p>`,
 			},
 			{ id: "live-refresh", term: "Live refresh", body: html`<p>While a case is collecting or analyzing, its page reloads every few seconds (the case list every ten) and fills in as evidence and analyses arrive. Pages waiting for your decision never reload, so a note you are typing is never lost.</p>` },
 		],

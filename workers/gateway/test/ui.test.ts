@@ -421,6 +421,29 @@ describe("Zero Wire form", () => {
 	const pick = (zones: string[], extra: Record<string, string | string[]> = {}) => ({ briefing: NGINX, zone: zones, hours: "48", ...extra });
 	const lastList = async () => (await fake().__calls()).filter((c) => c.method === "listZeroWireBriefings").at(-1);
 	const openCount = async () => (await fake().__calls()).filter((c) => c.method === "openCase").length;
+	const daysAgo = (n: number) => new Date(Date.now() - n * 86_400_000).toISOString().slice(0, 10);
+	/** A briefing list as the broker returns it: `ages` are days since each briefing's last update. */
+	const listed = (ages: number[], totalCount = ages.length) => ({
+		request: "GET /radar/zero_wire/briefings",
+		sourceVersion: null,
+		collectedAt: "",
+		available: true,
+		body: {
+			totalCount,
+			briefings: ages.map((age, i) => ({
+				slug: `briefing-${i}`,
+				title: `Briefing ${i}`,
+				cves: [`CVE-2026-${10_000 + i}`],
+				tags: [],
+				summary: "",
+				mainAction: "ASSESS",
+				mitigationAvailable: false,
+				datePublished: daysAgo(age + 30),
+				dateModified: daysAgo(age),
+			})),
+		},
+	});
+	const radios = (page: string) => [...page.matchAll(/name="briefing" form="open-case" value="(briefing-\d+) /g)].map((m) => m[1]);
 	beforeEach(() => fake().__zeroWire(null));
 
 	it("lists the Radar briefings and every managed zone, ticked, with no URL or zone ID to type", async () => {
@@ -429,36 +452,88 @@ describe("Zero Wire form", () => {
 		const response = await request("/cases/new");
 		expect(response.status).toBe(200);
 		const page = await response.text();
-		expect(await lastList()).toMatchObject({ query: { limit: 50 } });
+		expect(await lastList()).toMatchObject({ query: { limit: 100 } });
 		expect(page).toContain(`value="${NGINX}"`);
 		// A briefing with several CVEs: the case is about the first one unless a search names another.
 		expect(page).toContain('value="citrix-netscaler-adc-gateway-memory-flaws CVE-2026-141110"');
-		expect(page).toContain("CVE-2026-141110, CVE-2026-141115, CVE-2026-141116 and 1 more");
+		expect(page).toContain('<code class="case-cve">CVE-2026-141110</code><code>CVE-2026-141115</code><code>CVE-2026-141116</code><span class="muted">+1 more</span>');
 		expect(page).toContain('href="https://radar.cloudflare.com/zero-wire/nginx2root" target="_blank" rel="noopener noreferrer"');
+		// Newest update first: the Citrix briefing (yesterday) before nginx (two days ago).
+		expect(page.indexOf("citrix-netscaler-adc-gateway-memory-flaws CVE")).toBeLessThan(page.indexOf(NGINX));
+		expect(page).toContain(`Updated <time datetime="${daysAgo(1)}">${daysAgo(1)}</time>, yesterday`);
+		// The radios belong to the submission form, which sits beside the list.
+		expect(page).toContain('<form id="open-case" class="card step step-side" method="post" action="/cases/new"');
 		// Briefing text is untrusted.
 		expect(page).toContain(escapeHtml(`nginx <script>alert("x")</script> root`));
 		expect(page).not.toContain("<script>");
 		expect(page).toContain(`<input type="checkbox" name="zone" value="${zones[0]}" checked>`);
 		expect(page).toContain(`<input type="checkbox" name="zone" value="${zones[1]}" checked>`);
 		expect(page).toContain("shop.example.com");
+		// How to add a zone the list does not hold.
+		expect(page).toContain("The list holds the zones in <code>SECOPS_MANAGED_ZONES</code>");
+		expect(page).toContain("To add one, add its zone ID to that setting and redeploy");
 		expect(page).not.toContain('name="briefingUrl"');
 		expect(page).not.toContain('name="cveId"');
 	});
 
 	it("searches by CVE ID or by keywords, and preselects the one briefing that matches", async () => {
 		const byCve = await (await request("/cases/new?q=cve-2026-141115")).text();
-		expect(await lastList()).toEqual({ method: "listZeroWireBriefings", query: { cve: "CVE-2026-141115", limit: 50 } });
+		expect(await lastList()).toEqual({ method: "listZeroWireBriefings", query: { cve: "CVE-2026-141115", limit: 100 } });
 		expect(byCve).toContain('value="citrix-netscaler-adc-gateway-memory-flaws CVE-2026-141115" required checked');
 		expect(byCve).not.toContain(`value="${NGINX}"`);
 
 		await request("/cases/new?q=nginx");
-		expect(await lastList()).toEqual({ method: "listZeroWireBriefings", query: { query: "nginx", limit: 50 } });
+		expect(await lastList()).toEqual({ method: "listZeroWireBriefings", query: { query: "nginx", limit: 100 } });
 		await request("/cases/new?q=x");
-		expect(await lastList()).toEqual({ method: "listZeroWireBriefings", query: { limit: 50 } });
+		expect(await lastList()).toEqual({ method: "listZeroWireBriefings", query: { limit: 100 } });
 
 		const none = await (await request("/cases/new?q=CVE-2020-0001")).text();
 		expect(none).toContain("No Zero Wire briefing matches <strong>CVE-2020-0001</strong>");
 		expect(none).toMatch(/<button type="submit" disabled>Open case/);
+	});
+
+	it("shows the briefings updated in the last 7 days, five to a page, and links to Zero Wire for the rest", async () => {
+		// Nine briefings updated today to six days ago, three older; Radar lists them newest update first.
+		await fake().__zeroWire({ briefings: listed([0, 0, 1, 2, 3, 4, 5, 6, 6, 7, 10, 40]) });
+		const first = await (await request("/cases/new")).text();
+		expect(radios(first)).toEqual(["briefing-0", "briefing-1", "briefing-2", "briefing-3", "briefing-4"]);
+		expect(first).toContain("Only briefings updated in the last 7 days are shown, newest first.");
+		expect(first).toContain("Showing 1–5 of 9 briefings");
+		expect(first).toContain('<a class="ext inline" href="https://radar.cloudflare.com/zero-wire" target="_blank" rel="noopener noreferrer">every briefing on Zero Wire');
+		expect(first).toContain('<span class="btn" aria-disabled="true">← Newer</span>');
+		expect(first).toContain("Page 1 of 2");
+		expect(first).toContain('<a class="btn" rel="next" href="/cases/new?page=2">Older →</a>');
+
+		const second = await (await request("/cases/new?page=2")).text();
+		expect(radios(second)).toEqual(["briefing-5", "briefing-6", "briefing-7", "briefing-8"]);
+		expect(second).toContain("Showing 6–9 of 9 briefings");
+		expect(second).toContain('<a class="btn" rel="prev" href="/cases/new">← Newer</a>');
+		expect(second).toContain('<input type="hidden" name="page" value="2">');
+		// Briefings last updated more than 6 days before today are never listed without a search.
+		expect(second).not.toContain("briefing-9 ");
+
+		// A page past the end shows the last one; a page that is not a number shows the first.
+		expect(radios(await (await request("/cases/new?page=9")).text())).toEqual(radios(second));
+		expect(radios(await (await request("/cases/new?page=abc")).text())).toEqual(radios(first));
+	});
+
+	it("searches every date, keeps the search across pages, and says when Radar cut the list", async () => {
+		await fake().__zeroWire({ briefings: listed([0, 0, 1, 2, 3, 4, 5, 6, 6, 7, 10, 40], 250) });
+		const third = await (await request("/cases/new?q=assess&page=3")).text();
+		expect(radios(third)).toEqual(["briefing-10", "briefing-11"]);
+		expect(third).toContain("Briefings matching <strong>assess</strong>, from every date, newest update first.");
+		expect(third).toContain('<a class="btn" rel="prev" href="/cases/new?q=assess&amp;page=2">← Newer</a>');
+		expect(third).toContain("Showing 11–12 of 12 briefings, the 100 most recently updated. Narrow the search to see others");
+		expect(third).toContain('<input type="hidden" name="q" value="assess"><input type="hidden" name="page" value="3">');
+	});
+
+	it("says when no briefing was updated in the last 7 days, and offers no submission", async () => {
+		await fake().__zeroWire({ briefings: listed([7, 12, 30]), zones: [{ id: newZone(), name: null }] });
+		const page = await (await request("/cases/new")).text();
+		expect(page).toContain("No Zero Wire briefing was updated in the last 7 days. Search by CVE ID or keyword to find an older one, or browse");
+		expect(page).toContain('href="https://radar.cloudflare.com/zero-wire" target="_blank"');
+		expect(radios(page)).toEqual([]);
+		expect(page).toMatch(/<button type="submit" disabled>Open case/);
 	});
 
 	it("opens a case as the Access user, with the briefing URL built from the picked slug", async () => {
@@ -502,8 +577,8 @@ describe("Zero Wire form", () => {
 		const page = await response.text();
 		expect(page).toContain(escapeHtml(message));
 		expect(page).toContain('name="briefing"');
-		// The search is kept.
-		expect(page).toContain('<input type="hidden" name="q" value="nginx">');
+		// The search and the page are kept.
+		expect(page).toContain('<input type="hidden" name="q" value="nginx"><input type="hidden" name="page" value="1">');
 		expect(await openCount()).toBe(before);
 	});
 
