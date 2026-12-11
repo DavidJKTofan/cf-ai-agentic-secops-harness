@@ -252,6 +252,17 @@ button.danger:hover { filter: brightness(1.08); }
 form.delete input[name="confirm"] { width: 16ch; justify-self: start; font-family: var(--mono); }
 button:disabled { opacity: .5; cursor: not-allowed; }
 form.stack { display: grid; gap: .9rem; max-width: 42rem; }
+form.search { display: flex; flex-wrap: wrap; gap: .5rem; align-items: end; max-width: 42rem; margin: 0 0 1rem; }
+form.search label { flex: 1 1 16rem; }
+fieldset.pick { border: 1px solid var(--line); border-radius: 8px; padding: .4rem .5rem .5rem; margin: 0; display: grid; gap: .15rem; min-width: 0; }
+fieldset.pick legend { font-size: .85rem; font-weight: 550; padding: 0 .3rem; }
+label.choice { grid-template-columns: auto 1fr; gap: .6rem; align-items: start; font-weight: 400; padding: .45rem .5rem; border-radius: 8px; }
+label.choice:hover { background: var(--surface-2); }
+label.choice input { width: auto; margin: .2rem 0 0; }
+label.choice.disabled { opacity: .6; }
+.choice-body { display: grid; gap: .2rem; min-width: 0; }
+.choice-title { font-weight: 600; }
+.choice-tags { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
 form.decide { display: flex; flex-wrap: wrap; gap: .5rem; align-items: end; margin-top: 1rem; }
 form.decide label { flex: 1 1 16rem; }
 form.filters { display: grid; gap: .75rem; grid-template-columns: minmax(14rem, 2.2fr) repeat(4, minmax(9rem, 1fr)) auto; align-items: end; }

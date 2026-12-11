@@ -6,6 +6,8 @@
 // call fail with __fail(key, message) (key: a zone ID for openCase, a case ID otherwise,
 // "openExpiryCases", "reconcileOpenCases" or "purgeOldCases"), set what decide() returns with
 // __decideResult(caseId, result), and what deleteCase() returns with __deleteResult(caseId, result).
+// __zeroWire({ briefings, zones }) sets what listZeroWireBriefings() and managedZones() return;
+// __zeroWire(null) restores the defaults (two briefings, no zones).
 import { WorkerEntrypoint } from "cloudflare:workers";
 
 /** caseId → CaseView */
@@ -20,6 +22,34 @@ const failures = new Map();
 const decideResults = new Map();
 /** caseId → DeleteCaseResult */
 const deleteResults = new Map();
+
+/** Two briefings as the broker lists them; one title is hostile, as any briefing text may be. */
+const BRIEFINGS = [
+	{
+		slug: "nginx2root",
+		title: `nginx <script>alert("x")</script> root`,
+		cves: ["CVE-2026-12345"],
+		tags: ["nginx"],
+		summary: "A flaw in nginx.",
+		mainAction: "PATCH",
+		mitigationAvailable: true,
+		datePublished: "2026-11-18",
+		dateModified: "2026-11-18",
+	},
+	{
+		slug: "citrix-netscaler-adc-gateway-memory-flaws",
+		title: "Citrix NetScaler memory flaws",
+		cves: ["CVE-2026-141110", "CVE-2026-141115", "CVE-2026-141116", "CVE-2026-141117"],
+		tags: [],
+		summary: "",
+		mainAction: null,
+		mitigationAvailable: false,
+		datePublished: "2026-12-10",
+		dateModified: "2026-12-10",
+	},
+];
+const zeroWireDefaults = () => ({ briefings: null, zones: [] });
+let zeroWire = zeroWireDefaults();
 
 function failOnce(key) {
 	const message = failures.get(key);
@@ -186,7 +216,26 @@ export default class FakeCases extends WorkerEntrypoint {
 		return { deleted: [], skipped: 0 };
 	}
 
+	async listZeroWireBriefings(query) {
+		calls.push({ method: "listZeroWireBriefings", query });
+		if (zeroWire.briefings) return zeroWire.briefings;
+		// Like Radar: a CVE filters to the briefings that cover it, a query searches the titles.
+		const matches = BRIEFINGS.filter((b) => (!query?.cve || b.cves.includes(query.cve)) && (!query?.query || b.title.includes(query.query)));
+		const request = "GET /radar/zero_wire/briefings";
+		return { request, sourceVersion: null, collectedAt: new Date().toISOString(), available: true, body: { briefings: matches, totalCount: matches.length } };
+	}
+
+	async managedZones() {
+		calls.push({ method: "managedZones" });
+		failOnce("managedZones");
+		return zeroWire.zones;
+	}
+
 	// ── Test controls ──
+	async __zeroWire(config) {
+		zeroWire = { ...zeroWireDefaults(), ...config };
+	}
+
 	async __seed(view, evidenceRaws = {}) {
 		cases.set(view.id, view);
 		raws.set(view.id, evidenceRaws);

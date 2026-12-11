@@ -2,7 +2,7 @@
 // URLs found in evidence. Every external link opens in a new tab without an opener or a
 // referrer. Evidence is attacker-influenced, so a URL inside it becomes a link only when its
 // host is on TRUSTED_HOSTS; anything else stays plain text.
-import { isZoneId, type CaseView, type EvidenceItem, type EvidenceSource } from "@secops/shared";
+import { isZoneId, radarCveUrl, type CaseView, type EvidenceItem, type EvidenceSource } from "@secops/shared";
 import { html, type SafeHtml } from "./html.ts";
 
 const DASH = "https://dash.cloudflare.com";
@@ -95,8 +95,11 @@ export function sourceLinks(ctx: LinkContext, source: EvidenceSource): SourceLin
 			};
 		case "zero_wire":
 			return {
-				label: "Radar Zero Wire briefing",
-				dash: [{ label: "Zero Wire on Radar", href: "https://radar.cloudflare.com/zero-wire" }],
+				label: "Radar Zero Wire briefing and CVE record",
+				dash: [
+					{ label: "Zero Wire on Radar", href: "https://radar.cloudflare.com/zero-wire" },
+					{ label: "CVEs on Radar", href: "https://radar.cloudflare.com/zero-wire/cves" },
+				],
 				docs: [{ label: "WAF managed rules docs", href: `${DOCS}/waf/managed-rules/` }],
 			};
 	}
@@ -143,6 +146,13 @@ export function linkify(text: string): SafeHtml {
 	}
 	parts.push(text.slice(last));
 	return html`${parts}`;
+}
+
+/** The case's CVE on Radar, or null when the case has no valid CVE ID. */
+export function cveLink(view: Pick<CaseView, "zeroWire">): SafeHtml | null {
+	const cveId = view.zeroWire?.cveId;
+	const url = cveId ? radarCveUrl(cveId) : null;
+	return cveId && url ? ext(url, cveId) : null;
 }
 
 /** The case's Zero Wire briefing (validated as a Radar Zero Wire URL when the case opened). */

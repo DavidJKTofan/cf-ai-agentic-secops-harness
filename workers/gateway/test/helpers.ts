@@ -1,7 +1,7 @@
 // Test helpers: requests as an Access user, the fake orchestrator's controls, and a
 // complete case view waiting for a Log approval.
 import { env, exports } from "cloudflare:workers";
-import { requestDigest, type Approval, type CaseListQuery, type CaseView, type OpenCaseInput, type Proposal } from "@secops/shared";
+import { requestDigest, type Approval, type CaseListQuery, type CaseView, type ManagedZone, type OpenCaseInput, type Proposal, type RadarBriefingsBody, type RadarBriefingsQuery, type ReadResult } from "@secops/shared";
 import { accessToken } from "./access-keys.ts";
 
 export const ORIGIN = "https://secops.example.com";
@@ -17,7 +17,9 @@ export type FakeCall =
 	| { method: "reconcileOpenCases" }
 	| { method: "previewDeletion"; caseId: string }
 	| { method: "deleteCase"; caseId: string; actor: string }
-	| { method: "purgeOldCases" };
+	| { method: "purgeOldCases" }
+	| { method: "listZeroWireBriefings"; query: RadarBriefingsQuery }
+	| { method: "managedZones" };
 
 interface FakeOrchestrator {
 	__seed(view: CaseView, raws?: Record<string, string>): Promise<void>;
@@ -25,6 +27,8 @@ interface FakeOrchestrator {
 	__fail(key: string, message: string): Promise<void>;
 	__decideResult(caseId: string, result: { accepted: boolean; reason?: string }): Promise<void>;
 	__deleteResult(caseId: string, result: { deleted: boolean; reason?: string }): Promise<void>;
+	/** What listZeroWireBriefings and managedZones return; null restores the defaults. */
+	__zeroWire(config: { briefings?: ReadResult<RadarBriefingsBody>; zones?: ManagedZone[] } | null): Promise<void>;
 }
 
 export const fake = () => env.CASES as unknown as FakeOrchestrator;
@@ -51,11 +55,13 @@ export async function request(path: string, init: RequestInit & { as?: string | 
 	return exports.default.fetch(new Request(`${ORIGIN}${path}`, { ...rest, headers, redirect: "manual" }));
 }
 
-/** A same-origin form post, as a browser on the gateway's own page sends it. */
-export function form(fields: Record<string, string>, headers: Record<string, string> = {}): RequestInit {
+/** A same-origin form post, as a browser on the gateway's own page sends it. A list sends one field per value. */
+export function form(fields: Record<string, string | string[]>, headers: Record<string, string> = {}): RequestInit {
+	const body = new URLSearchParams();
+	for (const [name, value] of Object.entries(fields)) for (const v of Array.isArray(value) ? value : [value]) body.append(name, v);
 	return {
 		method: "POST",
-		body: new URLSearchParams(fields).toString(),
+		body: body.toString(),
 		headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: ORIGIN, "Sec-Fetch-Site": "same-origin", ...headers },
 	};
 }

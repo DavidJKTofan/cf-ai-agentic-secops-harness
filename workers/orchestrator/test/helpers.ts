@@ -54,8 +54,14 @@ export interface Scenario {
 	fail?: Partial<Record<"events" | "baseline" | "rules" | "matches" | "managedRules", string | { times: number; message: string }>>;
 	dryRunErrors?: Partial<Record<Stage, string>>;
 	applyErrors?: Partial<Record<Stage, string>>;
-	/** A Zero Wire JSON Feed item. */
+	/** A Zero Wire briefing as the Radar API returns it (radarBriefing). */
 	briefing?: Record<string, unknown>;
+	/** A CVE record as the Radar API returns it (radarCve). Default: unavailable. */
+	cve?: Record<string, unknown>;
+	/** The radarBriefings body, or "unavailable". Default: no briefings. */
+	briefings?: { briefings: unknown[]; totalCount: number } | "unavailable";
+	/** What managedZones returns. Default: none. */
+	managedZones?: Array<{ id: string; name: string | null }>;
 	/** The zone's plan (default "enterprise"), or "unavailable". */
 	plan?: string;
 	/** apply() answers as the broker does in dry_run mode: checked, not written. */

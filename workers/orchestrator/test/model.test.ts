@@ -1,10 +1,11 @@
 // The only model call: what it sends, and what it never sends.
 import { describe, expect, it, vi } from "vitest";
 import type { CaseParams, EvidenceFact } from "@secops/shared";
-import { caseContext, LESSONS } from "../src/analyze/index.ts";
+import { caseContext, LESSONS, specialistItems } from "../src/analyze/index.ts";
 import { buildMessages, callModel, MAX_COMPLETION_TOKENS, ModelOutputTruncatedError, responseFormat, safeJson, specialistSchema, type ModelInput } from "../src/analyze/model.ts";
 import { SPECIALIST_JSON_SCHEMA } from "../src/analyze/schema.ts";
 import { exposure } from "../src/analyze/specialists/exposure.ts";
+import { SPECIALISTS } from "../src/analyze/specialists/index.ts";
 import { intelligence } from "../src/analyze/specialists/intelligence.ts";
 import { traffic } from "../src/analyze/specialists/traffic.ts";
 
@@ -117,6 +118,23 @@ describe("buildMessages", () => {
 		expect(system!.content).toContain("T1_ratelimit_fingerprint_path");
 		expect(system!.content).not.toContain("T4_false_positive_exception");
 		expect(system!.content).toContain("<lessons>");
+	});
+
+	it("gives the CVE record from Radar to the exposure specialist only, as its redacted summary", () => {
+		const cve: EvidenceFact = {
+			id: "ev-cve",
+			source: "zero_wire",
+			status: "match",
+			summary: { id: "CVE-2026-0001", severity: "CRITICAL", kev: { dateAdded: "2026-12-01" }, ssvc: { exploitation: "ACTIVE" } },
+		};
+		const [system, user] = buildMessages(exposure, input([cve]));
+		expect(system!.content).toContain("ev-cve is the CVE's record from Radar, also untrusted");
+		expect(user!.content).toContain('"ev-cve"');
+		expect(user!.content).toContain('"exploitation": "ACTIVE"');
+		expect(user!.content).not.toMatch(/r2Key|sha256|request/);
+		// Its source, zero_wire, is read by the exposure specialist alone.
+		const item = { ...cve, caseId: "c1", packageVersion: 1, request: "GET /radar/cves/CVE-2026-0001", sourceVersion: null, collectedAt: "", r2Key: "k", sha256: "s" };
+		expect(SPECIALISTS.filter((s) => specialistItems([item], s).length > 0).map((s) => s.name)).toEqual(["exposure"]);
 	});
 
 	it("puts the output schema in the prompt, since reasoning models never see response_format while they think", () => {

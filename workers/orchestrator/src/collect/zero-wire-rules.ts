@@ -1,4 +1,4 @@
-// Managed rule IDs for the WAF rules a Zero Wire briefing names. The feed lists rules by
+// Managed rule IDs for the WAF rules a Zero Wire briefing names. The briefing lists rules by
 // name only, so this collector reads the managed rulesets the zone deploys (through the
 // broker, from the Rulesets API) and matches each name to a rule in code: by exact
 // description, or as the only rule that covers exactly the same CVEs. The model never
@@ -14,7 +14,7 @@ import { ZERO_WIRE_ID } from "./zero-wire.ts";
 export const ZERO_WIRE_RULES_ID = "ev-zero-wire-rules";
 
 /**
- * The managed rulesets the feed's `plans` refer to: paid is the Cloudflare Managed
+ * The managed rulesets the briefing's `plans` refer to: paid is the Cloudflare Managed
  * Ruleset, free the Cloudflare Free Managed Ruleset. Their IDs are fixed
  * (https://developers.cloudflare.com/waf/managed-rules/#available-managed-rulesets).
  */
@@ -120,7 +120,7 @@ type PhaseRule = NonNullable<RulesSummary["rules"]>[number];
 /** Execute rules the zone runs itself: enabled, not created by the harness. */
 const zoneExecutes = (rules: PhaseRule[], rulesetId: string) => rules.filter((r) => !r.harness && r.enabled && r.executes === rulesetId);
 
-/** The feed's managed rulesets that the zone deploys, from the managed phase's entry point. */
+/** The briefing's managed rulesets that the zone deploys, from the managed phase's entry point. */
 export function deployedFeedRulesets(phase: Partial<RulesSummary>): string[] {
 	const rules = phase.rules ?? [];
 	return Object.keys(FEED_RULESETS).filter((id) => zoneExecutes(rules, id).length > 0);

@@ -8,6 +8,11 @@ import {
 	type Approval,
 	type BrokerRpc,
 	type ManagedRulesBody,
+	type ManagedZone,
+	type RadarBriefing,
+	type RadarBriefingsBody,
+	type RadarBriefingsQuery,
+	type RadarCve,
 	type ReadResult,
 	type ZeroWireFeedItem,
 	type RuleChange,
@@ -102,8 +107,25 @@ export default class CfApi extends WorkerEntrypoint<Env> implements BrokerRpc {
 		return this.audited("threatEvents", {}, () => read.threatEvents(this.readContext(), query));
 	}
 
+	/** @deprecated Kept for one deploy, for the previous orchestrator; see BrokerRpc. */
 	zeroWireBriefing(url: string): Promise<ReadResult<ZeroWireFeedItem>> {
 		return this.audited("zeroWireBriefing", {}, () => read.zeroWireBriefing(url, Date.now));
+	}
+
+	radarBriefings(query: RadarBriefingsQuery): Promise<ReadResult<RadarBriefingsBody>> {
+		return this.audited("radarBriefings", { cve: typeof query?.cve === "string" ? query.cve.slice(0, 30) : null }, () => read.radarBriefings(this.readContext(), query));
+	}
+
+	radarBriefing(slug: string): Promise<ReadResult<RadarBriefing>> {
+		return this.audited("radarBriefing", { slug: typeof slug === "string" ? slug.slice(0, 200) : null }, () => read.radarBriefing(this.readContext(), slug));
+	}
+
+	radarCve(cveId: string): Promise<ReadResult<RadarCve>> {
+		return this.audited("radarCve", { cveId: typeof cveId === "string" ? cveId.slice(0, 30) : null }, () => read.radarCve(this.readContext(), cveId));
+	}
+
+	managedZones(): Promise<ManagedZone[]> {
+		return this.audited("managedZones", {}, () => read.managedZones(this.readContext()));
 	}
 
 	dryRun(change: RuleChange): Promise<WriteResult> {

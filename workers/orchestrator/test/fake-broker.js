@@ -265,10 +265,33 @@ export default class FakeBroker extends WorkerEntrypoint {
 		return read("GET /cloudforce-one/events", "unavailable");
 	}
 
+	/** Deprecated in the real broker; orchestrators from this release never call it. */
 	async zeroWireBriefing(url) {
 		global().calls.push({ method: "zeroWireBriefing", url });
-		// scenario.briefing is a Zero Wire JSON Feed item.
-		return read(`GET https://radar.cloudflare.com/zero-wire/feed?format=json (item ${url.split("/").pop()})`, global().scenario.briefing ?? "unavailable", "sha256:fake");
+		throw new Error("zeroWireBriefing is deprecated: call radarBriefing");
+	}
+
+	async radarBriefings(query) {
+		global().calls.push({ method: "radarBriefings", query });
+		// scenario.briefings: a radarBriefings body, or "unavailable". Default: no briefings.
+		return read("GET /radar/zero_wire/briefings", global().scenario.briefings ?? { briefings: [], totalCount: 0 });
+	}
+
+	async radarBriefing(slug) {
+		global().calls.push({ method: "radarBriefing", slug });
+		// scenario.briefing is a briefing as the Radar API returns it.
+		return read(`GET /radar/zero_wire/briefings/${slug}`, global().scenario.briefing ?? "unavailable", "sha256:fake");
+	}
+
+	async radarCve(cveId) {
+		global().calls.push({ method: "radarCve", cveId });
+		// scenario.cve is a CVE record as the Radar API returns it.
+		return read(`GET /radar/cves/${cveId}`, global().scenario.cve ?? "unavailable", global().scenario.cve?.updated ?? null);
+	}
+
+	async managedZones() {
+		global().calls.push({ method: "managedZones" });
+		return global().scenario.managedZones ?? [];
 	}
 
 	async dryRun(change) {

@@ -98,9 +98,71 @@ export interface RuleMatchesQuery {
  * One item of Radar's Zero Wire JSON Feed, exactly as fetched (schema:
  * https://radar.cloudflare.com/zero-wire/feed/schema.json). Untrusted: the collector
  * checks every field it uses.
+ * @deprecated Returned only by the deprecated `zeroWireBriefing`; use `RadarBriefing`.
  */
 export interface ZeroWireFeedItem {
 	[field: string]: unknown;
+}
+
+/**
+ * radarBriefings: which Zero Wire briefings to list. `cve` keeps the briefings that cover
+ * that CVE; `query` searches their text and tags by meaning and keywords (2–200
+ * characters). Without either, the newest are listed. `limit` is 1–100 (default 50).
+ */
+export interface RadarBriefingsQuery {
+	cve?: string;
+	query?: string;
+	limit?: number;
+}
+
+/**
+ * One briefing in the list, checked and capped by the broker: shown to analysts, never
+ * sent to a model. Every string is still untrusted text.
+ */
+export interface RadarBriefingListItem {
+	slug: string;
+	title: string;
+	cves: string[];
+	tags: string[];
+	summary: string;
+	/** PATCH, ASSESS, UPDATE or REVIEW; null when the briefing sets none. */
+	mainAction: string | null;
+	/** Whether Cloudflare ships a mitigation, such as a WAF managed rule. */
+	mitigationAvailable: boolean;
+	/** YYYY-MM-DD. */
+	datePublished: string | null;
+	/** YYYY-MM-DD, the latest update. The list is sorted by it, newest first. */
+	dateModified: string | null;
+}
+
+/** radarBriefings: the briefings that match, newest update first. */
+export interface RadarBriefingsBody {
+	briefings: RadarBriefingListItem[];
+	/** How many briefings match in all; more than `briefings` when the limit cut the list. */
+	totalCount: number;
+}
+
+/**
+ * One Zero Wire briefing exactly as the Radar API returns it (`GET
+ * /radar/zero_wire/briefings/{slug}`, `result.briefing`). Untrusted: the collector checks
+ * every field it uses.
+ */
+export interface RadarBriefing {
+	[field: string]: unknown;
+}
+
+/**
+ * One CVE record exactly as the Radar API returns it (`GET /radar/cves/{cve_id}`,
+ * `result.cve`). Untrusted: the collector checks every field it uses.
+ */
+export interface RadarCve {
+	[field: string]: unknown;
+}
+
+/** A zone the broker may read and change (SECOPS_MANAGED_ZONES), with its name when the read token can see it. */
+export interface ManagedZone {
+	id: string;
+	name: string | null;
 }
 
 export interface ThreatEventsQuery {
@@ -166,7 +228,20 @@ export interface BrokerRpc {
 	ipIntel(ip: string): Promise<ReadResult>;
 	asnIntel(asn: number): Promise<ReadResult>;
 	threatEvents(query: ThreatEventsQuery): Promise<ReadResult<ThreatEventsBody>>;
+	/**
+	 * @deprecated Reads the public JSON Feed. Orchestrators from this release call
+	 * `radarBriefing`; this stays for one deploy so the previous orchestrator keeps working
+	 * while the Workers deploy one at a time.
+	 */
 	zeroWireBriefing(url: string): Promise<ReadResult<ZeroWireFeedItem>>;
+	/** Zero Wire briefings from the Radar API, newest update first. */
+	radarBriefings(query: RadarBriefingsQuery): Promise<ReadResult<RadarBriefingsBody>>;
+	/** One Zero Wire briefing from the Radar API, by its slug. */
+	radarBriefing(slug: string): Promise<ReadResult<RadarBriefing>>;
+	/** One CVE record from the Radar API. */
+	radarCve(cveId: string): Promise<ReadResult<RadarCve>>;
+	/** The zones in SECOPS_MANAGED_ZONES, named where the read token can see them. */
+	managedZones(): Promise<ManagedZone[]>;
 	dryRun(change: RuleChange): Promise<WriteResult>;
 	apply(change: RuleChange, approval: Approval): Promise<WriteResult>;
 }
@@ -182,6 +257,10 @@ export const BROKER_METHODS = [
 	"asnIntel",
 	"threatEvents",
 	"zeroWireBriefing",
+	"radarBriefings",
+	"radarBriefing",
+	"radarCve",
+	"managedZones",
 	"dryRun",
 	"apply",
 ] as const satisfies ReadonlyArray<keyof BrokerRpc>;
@@ -258,6 +337,10 @@ export interface CasesRpc {
 	deleteCase(caseId: string, actor: string): Promise<DeleteCaseResult>;
 	/** Deletes closed cases older than the retention setting; does nothing when it is off. */
 	purgeOldCases(): Promise<PurgeResult>;
+	/** Zero Wire briefings to pick from when opening a case: the broker's Radar API read, passed through. */
+	listZeroWireBriefings(query: RadarBriefingsQuery): Promise<ReadResult<RadarBriefingsBody>>;
+	/** The zones a case can be opened on: the broker's managed zones, passed through. */
+	managedZones(): Promise<ManagedZone[]>;
 }
 
 export const CASES_METHODS = [
@@ -271,4 +354,6 @@ export const CASES_METHODS = [
 	"previewDeletion",
 	"deleteCase",
 	"purgeOldCases",
+	"listZeroWireBriefings",
+	"managedZones",
 ] as const satisfies ReadonlyArray<keyof CasesRpc>;

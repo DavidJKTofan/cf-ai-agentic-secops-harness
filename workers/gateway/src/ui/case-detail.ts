@@ -9,7 +9,7 @@ import { prettyJson, renderDiff } from "./diff.ts";
 import { html, path, shortHash, when, type SafeHtml } from "./html.ts";
 import { ago, CLASSIFICATION_LABELS, classificationBadge, duration, evidenceBadge, isAwaitingDecision, isWorking, OUTCOME_LABELS, outcomeBadge, promotionTarget, statusBadge, TRIGGER_LABELS } from "./labels.ts";
 import { listHref } from "./cases.ts";
-import { briefingLink, dashZone, ext, itemLinks, linkify, sourceLinkList, sourceLinks, workflowInstanceUrl, workflowUrl, type LinkContext } from "./links.ts";
+import { briefingLink, cveLink, dashZone, ext, itemLinks, linkify, sourceLinkList, sourceLinks, workflowInstanceUrl, workflowUrl, type LinkContext } from "./links.ts";
 import { isApplyingDecision, outcomeSummary, TEMPLATE_LABELS, type Viewer } from "./next-steps.ts";
 
 export interface DetailOptions {
@@ -205,7 +205,7 @@ function summary(v: CaseView, ctx: LinkContext, now: number): SafeHtml {
 <dt>Trigger</dt><dd>${TRIGGER_LABELS[v.trigger]} <span class="muted">(${v.trigger})</span> · <code>${v.ref}</code></dd>
 <dt>Opened by</dt><dd>${v.openedBy} · ${when(v.createdAt)} <span class="muted">(${ago(v.createdAt, now)})</span></dd>
 <dt>Window</dt><dd>${when(v.window.start)} → ${when(v.window.end)} <span class="muted">(${duration(v.window.start, v.window.end)})</span></dd>
-${v.zeroWire ? html`<dt>Zero Wire</dt><dd>${v.zeroWire.cveId} · ${briefing ?? html`<code>${v.zeroWire.briefingUrl}</code>`}</dd>` : ""}
+${v.zeroWire ? html`<dt>Zero Wire</dt><dd>${cveLink(v) ?? v.zeroWire.cveId} · ${briefing ?? html`<code>${v.zeroWire.briefingUrl}</code>`}</dd>` : ""}
 <dt>Status</dt><dd>${statusBadge(v.status)}</dd>
 <dt>Outcome</dt><dd>${outcomeBadge(v.outcome)}${v.outcomeReason ? html` <span class="muted">${v.outcomeReason}</span>` : ""}</dd>
 ${v.closedAt ? html`<dt>Closed</dt><dd>${when(v.closedAt)}</dd>` : ""}

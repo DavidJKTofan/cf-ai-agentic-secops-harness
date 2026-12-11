@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import { assertMaxDuration, parseDuration } from "../src/duration.ts";
 import { BROKER_ERROR_CODES, BrokerError, brokerErrorCode, isRetryableBrokerError } from "../src/errors.ts";
-import { isIp, isZeroWireUrl, JA4, parseZoneList, SAFE_PATH, ZERO_WIRE_FEED_URL, zeroWireSlug } from "../src/formats.ts";
+import { isIp, isZeroWireBriefingSlug, isZeroWireUrl, JA4, parseZoneList, radarCveUrl, SAFE_PATH, ZERO_WIRE_FEED_URL, zeroWireBriefingUrl, zeroWireSlug } from "../src/formats.ts";
 
 describe("isZeroWireUrl", () => {
 	it.each([
@@ -43,7 +43,32 @@ describe("zeroWireSlug", () => {
 		"https://radar.cloudflare.com/zero-wire/x?y=1",
 		"https://radar.cloudflare.com/zero-wire/x#top",
 		"https://radar.cloudflare.com.evil.example/zero-wire/x",
+		`https://radar.cloudflare.com/zero-wire/${"a".repeat(201)}`,
 	])("finds no briefing in %s", (url) => expect(zeroWireSlug(url)).toBeNull());
+
+	it("reads slugs up to the 200 characters the Radar API allows", () => {
+		const slug = `a${"-b".repeat(99)}c`;
+		expect(slug.length).toBe(200);
+		expect(zeroWireSlug(zeroWireBriefingUrl(slug))).toBe(slug);
+	});
+});
+
+describe("Zero Wire briefing slugs and Radar links", () => {
+	it.each(["nginx2root", "citrix-netscaler-adc-gateway-memory-flaws", "a", "x".repeat(200)])("accepts the slug %s", (slug) => {
+		expect(isZeroWireBriefingSlug(slug)).toBe(true);
+		expect(zeroWireBriefingUrl(slug)).toBe(`https://radar.cloudflare.com/zero-wire/${slug}`);
+	});
+
+	it.each(["", "Nginx2root", "a--b", "-a", "a-", "a/b", "../zones", "a b", "feed", "rss", "x".repeat(201), 7])("rejects the slug %s", (slug) => {
+		expect(isZeroWireBriefingSlug(slug)).toBe(false);
+		expect(() => zeroWireBriefingUrl(slug as string)).toThrow();
+	});
+
+	it("links a CVE ID to its Radar page, and nothing else", () => {
+		expect(radarCveUrl("CVE-2021-44228")).toBe("https://radar.cloudflare.com/zero-wire/cves/CVE-2021-44228");
+		expect(radarCveUrl("cve-2021-44228")).toBeNull();
+		expect(radarCveUrl("CVE-2021-44228/../x")).toBeNull();
+	});
 });
 
 describe("parseZoneList", () => {

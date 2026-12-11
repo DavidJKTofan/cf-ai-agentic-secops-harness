@@ -15,7 +15,8 @@ import { securityEvents } from "../src/collect/security-events.ts";
 import { trafficBaseline } from "../src/collect/traffic-baseline.ts";
 import { zeroWireRuleMatches } from "../src/collect/zero-wire-rule-matches.ts";
 import { briefingRules, cvesIn, matchBriefingRules, zeroWireRules, type BriefingRule } from "../src/collect/zero-wire-rules.ts";
-import { summarizeBriefing } from "../src/collect/zero-wire.ts";
+import { cve, summarizeCve } from "../src/collect/cve.ts";
+import { summarizeBriefing, zeroWire } from "../src/collect/zero-wire.ts";
 import { getItem, itemKey, listItems, manifestKey, putOnce, readRaw, sealPackage, storeItem, toFacts, type EvidenceDraft } from "../src/evidence-store.ts";
 import { redact, redactString } from "../src/redact.ts";
 import {
@@ -74,44 +75,116 @@ describe("redaction", () => {
 		expect(redactString("Basic dXNlcjpwYXNzd29yZA==")).toBe("Basic [redacted]");
 	});
 
-	it("summarizes a Zero Wire feed item from its fields, capped and redacted", () => {
+	it("summarizes a Zero Wire briefing from the Radar API, capped and redacted", () => {
 		const summary = summarizeBriefing("CVE-2026-0001", "https://radar.cloudflare.com/zero-wire/x", {
+			slug: "x",
 			title: "Example flaw",
-			content_text: `Rule ${"a".repeat(32)} protects "/wp-admin/admin-ajax.php". Header: Bearer ${"t".repeat(30)}`,
-			_zero_wire: {
-				slug: "x",
-				main_action: "patch",
-				summary: "S".repeat(5000),
-				cves: ["cve-2026-0001", 42],
-				recommended_action_steps: [{ text: "Upgrade.", links: [] }, "not a step"],
-				product_mitigations: { waf: { rules: [{ name: "Example RCE", plans: ["free", "paid"], cves: ["CVE-2026-0001"], default_action: "log" }, { plans: [] }] } },
-				assessment_prompt: "Assess whether my servers are affected.",
-				updates: [{ date: "2026-11-19", text: "Fix released.", links: [] }],
+			mainAction: "PATCH",
+			summary: "S".repeat(5000),
+			risk: "Unauthenticated attackers run code. Exploitation is reported.",
+			cves: ["cve-2026-0001", 42],
+			details: `Rule ${"a".repeat(32)} protects "/wp-admin/admin-ajax.php". Header: Bearer ${"t".repeat(30)}`,
+			affectedDeployments: 'Sites that expose "/xmlrpc.php".',
+			recommendedAction: { description: "Upgrade.", steps: [{ text: "Upgrade.", links: [] }, "not a step"], assessmentPrompt: "Assess whether my servers are affected." },
+			productCoverage: {
+				text: "Cloudflare's managed rules cover it.",
+				mitigations: { waf: { rules: [{ name: "Example RCE", plans: ["FREE", "PAID"], cves: ["CVE-2026-0001"], defaultAction: "LOG" }, { plans: [] }] } },
 			},
+			serviceStatus: "Cloudflare's own services are not affected.",
+			updates: [{ date: "2026-11-19", text: "Fix released.", links: [] }],
+			lastReviewed: "2026-11-20",
 		});
 		expect(summary).toMatchObject({
 			slug: "x",
 			title: "Example flaw",
-			mainAction: "patch",
+			mainAction: "PATCH",
+			risk: "Unauthenticated attackers run code. Exploitation is reported.",
 			cveListed: true,
 			cves: ["CVE-2026-0001"],
 			recommendedActions: ["Upgrade."],
+			productCoverage: "Cloudflare's managed rules cover it.",
+			// Plans and actions in lower case, as the rulesets give them.
 			wafRules: [{ name: "Example RCE", plans: ["free", "paid"], cves: ["CVE-2026-0001"], defaultAction: "log" }],
+			serviceStatus: "Cloudflare's own services are not affected.",
 			assessmentPrompt: "Assess whether my servers are affected.",
 			latestUpdate: { date: "2026-11-19", text: "Fix released." },
+			lastReviewed: "2026-11-20",
 			ruleIdsMentioned: ["a".repeat(32)],
-			pathsMentioned: ["/wp-admin/admin-ajax.php"],
+			pathsMentioned: ["/wp-admin/admin-ajax.php", "/xmlrpc.php"],
 		});
 		expect((summary.summary as string).length).toBe(600);
 		expect(summary.excerpt).toContain("Bearer [redacted]");
 	});
 
-	it("summarizes a malformed feed item without throwing", () => {
-		expect(summarizeBriefing("CVE-2026-0001", "https://radar.cloudflare.com/zero-wire/x", { _zero_wire: "nope", title: 7 })).toMatchObject({
+	it("summarizes a malformed briefing without throwing", () => {
+		expect(summarizeBriefing("CVE-2026-0001", "https://radar.cloudflare.com/zero-wire/x", { productCoverage: "nope", recommendedAction: [], title: 7 })).toMatchObject({
 			title: null,
 			cveListed: false,
 			wafRules: [],
+			recommendedActions: [],
+			assessmentPrompt: null,
 			latestUpdate: null,
+		});
+	});
+
+	it("summarizes a CVE record from the Radar API: severity, exploitation and affected versions only, capped", () => {
+		const summary = summarizeCve("CVE-2026-0001", {
+			id: "CVE-2026-0001",
+			title: "Example RCE",
+			state: "PUBLISHED",
+			published: "2026-11-30T10:00:00Z",
+			description: "D".repeat(5000),
+			severity: "CRITICAL",
+			score: 9.8,
+			cvssVersion: "3.1",
+			cvss: [
+				{ type: "SECONDARY", vector: "CVSS:3.1/AV:N/AC:H", score: 7 },
+				{ type: "PRIMARY", vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H", score: 9.8 },
+			],
+			fixAvailable: true,
+			kev: { dateAdded: "2026-12-01", name: "Example RCE", dueDate: "2026-12-22", ransomware: false, requiredAction: "Apply updates." },
+			epss: { date: "2026-12-10", score: 0.91, percentile: 0.99 },
+			ssvc: { exploitation: "ACTIVE", automatable: true, technicalImpact: "TOTAL" },
+			affected: [{ vendor: "Example", product: "Example Server", versions: Array.from({ length: 8 }, (_, i) => ({ status: "affected", version: `${i}.0`, lessThan: `${i}.9` })) }, { vendor: "X" }],
+			weaknesses: [{ id: "CWE-78", name: "OS Command Injection", description: "long text the model does not need" }],
+			references: [{ url: "https://example.com/advisory" }],
+			cpes: [{ criteria: "cpe:2.3:a:example:server:*:*:*:*:*:*:*:*" }],
+		});
+		expect(summary).toEqual({
+			id: "CVE-2026-0001",
+			title: "Example RCE",
+			state: "PUBLISHED",
+			published: "2026-11-30T10:00:00Z",
+			severity: "CRITICAL",
+			score: 9.8,
+			cvssVersion: "3.1",
+			vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+			fixAvailable: true,
+			kev: { dateAdded: "2026-12-01", dueDate: "2026-12-22", ransomware: false },
+			epss: { score: 0.91, percentile: 0.99, date: "2026-12-10" },
+			ssvc: { exploitation: "ACTIVE", automatable: true, technicalImpact: "TOTAL" },
+			affected: [
+				{
+					vendor: "Example",
+					product: "Example Server",
+					versions: Array.from({ length: 5 }, (_, i) => ({ status: "affected", version: `${i}.0`, lessThan: `${i}.9` })),
+				},
+			],
+			weaknesses: [{ id: "CWE-78", name: "OS Command Injection" }],
+			description: "D".repeat(600),
+		});
+	});
+
+	it("summarizes a sparse or malformed CVE record without throwing", () => {
+		expect(summarizeCve("CVE-2026-0001", { score: 42, kev: "yes", epss: { score: 2 }, affected: "nope" })).toMatchObject({
+			id: "CVE-2026-0001",
+			score: null,
+			kev: false,
+			epss: null,
+			ssvc: null,
+			affected: [],
+			weaknesses: [],
+			fixAvailable: false,
 		});
 	});
 });
@@ -438,16 +511,57 @@ describe("Zero Wire rule names to managed rule IDs", () => {
 			newCase({ trigger: "zero_wire", ref: "CVE-2026-129289", zeroWire: { cveId: "CVE-2026-129289", briefingUrl: "https://radar.cloudflare.com/zero-wire/php" } });
 
 		async function storeBriefing(params: CaseParams, rules: unknown[]) {
-			const item = { _zero_wire: { slug: "php", cves: ["CVE-2026-129289"], product_mitigations: { waf: { rules } } } };
+			const item = { slug: "php", cves: ["CVE-2026-129289"], productCoverage: { mitigations: { waf: { rules } } } };
 			const summary = summarizeBriefing("CVE-2026-129289", "https://radar.cloudflare.com/zero-wire/php", item);
-			await storeItem(deps(), params.caseId, 1, draft({ id: "ev-zero-wire", source: "zero_wire", request: "GET feed", summary, raw: item }));
+			await storeItem(deps(), params.caseId, 1, draft({ id: "ev-zero-wire", source: "zero_wire", request: "GET /radar/zero_wire/briefings/php", summary, raw: item }));
 		}
 
 		async function storeRules(params: CaseParams) {
 			for (const d of await rules.collect(ctx(params))) await storeItem(deps(), params.caseId, 1, d);
 		}
 
-		const FPM = { name: "PHP-FPM - CVE:CVE-2026-129289", plans: ["paid"], cves: ["CVE-2026-129289"], default_action: "log" };
+		const FPM = { name: "PHP-FPM - CVE:CVE-2026-129289", plans: ["PAID"], cves: ["CVE-2026-129289"], defaultAction: "LOG" };
+
+		it("reads the briefing from the Radar API by the slug in the case's briefing URL, older /security/ URLs included", async () => {
+			await fakeBroker().__configure("global", { briefing: { slug: "php", title: "PHP", cves: ["CVE-2026-129289"] } });
+			const params = await newCase({
+				trigger: "zero_wire",
+				ref: "CVE-2026-129289",
+				zeroWire: { cveId: "CVE-2026-129289", briefingUrl: "https://radar.cloudflare.com/security/zero-wire/PHP/" },
+			});
+			const [item] = await zeroWire.collect(ctx(params));
+			expect(item).toMatchObject({
+				id: "ev-zero-wire",
+				source: "zero_wire",
+				status: "match",
+				request: "GET /radar/zero_wire/briefings/php",
+				sourceVersion: "sha256:fake",
+				summary: { slug: "php", cveListed: true },
+			});
+			expect((await fakeBroker().__calls("global")).filter((c) => c.method === "radarBriefing").at(-1)).toMatchObject({ slug: "php" });
+			expect((await fakeBroker().__calls("global")).some((c) => c.method === "zeroWireBriefing")).toBe(false);
+		});
+
+		it("records the briefing and the CVE record as not_checked, with the reason, when Radar does not return them", async () => {
+			await fakeBroker().__configure("global", {});
+			const params = await zeroWireCase();
+			expect((await zeroWire.collect(ctx(params)))[0]).toMatchObject({ id: "ev-zero-wire", status: "not_checked", reason: "not entitled (fake)" });
+			expect((await cve.collect(ctx(params)))[0]).toMatchObject({ id: "ev-cve", source: "zero_wire", status: "not_checked", reason: "not entitled (fake)" });
+		});
+
+		it("records the case's CVE record from the Radar API", async () => {
+			await fakeBroker().__configure("global", { cve: { id: "CVE-2026-129289", severity: "HIGH", score: 8.1, updated: "2026-12-01T00:00:00Z" } });
+			const params = await zeroWireCase();
+			const [item] = await cve.collect(ctx(params));
+			expect(item).toMatchObject({
+				id: "ev-cve",
+				status: "match",
+				request: "GET /radar/cves/CVE-2026-129289",
+				sourceVersion: "2026-12-01T00:00:00Z",
+				summary: { id: "CVE-2026-129289", severity: "HIGH", score: 8.1, kev: false },
+			});
+			expect((await fakeBroker().__calls("global")).filter((c) => c.method === "radarCve").at(-1)).toMatchObject({ cveId: "CVE-2026-129289" });
+		});
 
 		it("records the matched rule ID with its ruleset, name and how it matched, reading only deployed rulesets", async () => {
 			const params = await zeroWireCase();
@@ -519,7 +633,7 @@ describe("Zero Wire rule names to managed rule IDs", () => {
 					{ id: "9".repeat(32), action: "skip", enabled: true, expression: 'http.request.uri.path eq "/hook"', action_parameters: { rulesets: [CLOUDFLARE_MANAGED_RULESET] } },
 				]),
 			});
-			await storeBriefing(params, [{ ...FPM, default_action: "block" }]);
+			await storeBriefing(params, [{ ...FPM, defaultAction: "BLOCK" }]);
 			await storeRules(params);
 			const [item] = await zeroWireRules.collect(ctx(params));
 			expect((item!.summary.matches as Array<Record<string, unknown>>)[0]).toMatchObject({ briefingDefaultAction: "block", ruleDefault: { action: "block", enabled: true } });
@@ -542,7 +656,7 @@ describe("Zero Wire rule names to managed rule IDs", () => {
 			expect(onZoneOf(item)).toMatchObject({ coverage: "logs_only", deployments: [{ action: "log", actionDecidedBy: "rule_override" }] });
 		});
 
-		it("records no_match when the zone deploys neither ruleset the feed refers to, without reading any", async () => {
+		it("records no_match when the zone deploys neither ruleset the briefing refers to, without reading any", async () => {
 			const params = await zeroWireCase();
 			await fakeBroker().__configure(params.zoneId, {
 				rulesets: {

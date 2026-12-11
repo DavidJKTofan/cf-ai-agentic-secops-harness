@@ -6,9 +6,14 @@
 import {
 	BROKER_ERROR_CODES,
 	BrokerError,
+	CVE_ID,
+	HOSTNAME,
 	isIp,
+	isIsoDate,
 	isRuleId,
+	isZeroWireBriefingSlug,
 	isZeroWireUrl,
+	isZoneId,
 	readTextCapped,
 	SECURITY_EVENT_DIMENSIONS,
 	SECURITY_EVENT_JOINT_GROUPS,
@@ -18,6 +23,12 @@ import {
 	type CaseWindow,
 	type ManagedRuleInfo,
 	type ManagedRulesBody,
+	type ManagedZone,
+	type RadarBriefing,
+	type RadarBriefingListItem,
+	type RadarBriefingsBody,
+	type RadarBriefingsQuery,
+	type RadarCve,
 	type ReadResult,
 	type RuleMatchesQuery,
 	type RulesetPhase,
@@ -332,6 +343,157 @@ export async function threatEvents(ctx: ReadContext, q: ThreatEventsQuery): Prom
 	return { ...result, body: { events, pageFull: result.body.length >= pageSize } };
 }
 
+// ── Radar API: Zero Wire briefings and CVE records ────────────────────────────
+// Global data, not tied to a zone, read with the read token (Account › Radar: Read).
+
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+const MAX_BRIEFINGS = 100;
+
+function str(value: unknown, max: number): string {
+	return typeof value === "string" ? value.trim().slice(0, max) : "";
+}
+
+function strs(value: unknown, n: number, max: number): string[] {
+	return Array.isArray(value) ? value.slice(0, n).flatMap((v) => str(v, max) || []) : [];
+}
+
+function day(value: unknown): string | null {
+	return typeof value === "string" && DAY.test(value) ? value : null;
+}
+
+/** One item of the briefing list, checked and capped, or null when its slug is unusable. */
+function briefingListItem(value: unknown): RadarBriefingListItem | null {
+	const b = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
+	if (!isZeroWireBriefingSlug(b.slug)) return null;
+	const cves = strs(b.cves, 50, 30)
+		.map((c) => c.toUpperCase())
+		.filter((c) => CVE_ID.test(c));
+	return {
+		slug: b.slug,
+		title: str(b.title, 200) || b.slug,
+		cves: [...new Set(cves)],
+		tags: strs(b.tags, 10, 60),
+		summary: str(b.summary, 600),
+		mainAction: str(b.mainAction, 20) || null,
+		mitigationAvailable: b.mitigationAvailable === true,
+		datePublished: day(b.datePublished),
+		dateModified: day(b.dateModified),
+	};
+}
+
+/**
+ * Zero Wire briefings from the Radar API (`GET /radar/zero_wire/briefings`), newest update
+ * first, for analysts to pick from. Every parameter is checked before it reaches the URL,
+ * and every item is checked and capped: the list is shown in the UI, never sent to a model.
+ */
+export async function radarBriefings(ctx: ReadContext, q: RadarBriefingsQuery): Promise<ReadResult<RadarBriefingsBody>> {
+	const params = new URLSearchParams();
+	if (q?.cve !== undefined) {
+		const cve = typeof q.cve === "string" ? q.cve.trim().toUpperCase() : "";
+		if (!CVE_ID.test(cve)) throw new BrokerError(BROKER_ERROR_CODES.invalid, "cve must look like CVE-2026-12345");
+		params.set("cve", cve);
+	}
+	if (q?.query !== undefined) {
+		const query = typeof q.query === "string" ? q.query.trim() : "";
+		if (query.length < 2 || query.length > 200) throw new BrokerError(BROKER_ERROR_CODES.invalid, "query must be 2 to 200 characters");
+		params.set("query", query);
+	}
+	params.set("limit", String(Math.min(clampLimit(q?.limit, 50), MAX_BRIEFINGS)));
+	const path = `/radar/zero_wire/briefings?${params.toString()}`;
+	const request = `GET ${path}`;
+	const now = ctx.now();
+	if (!ctx.token) return unavailable(request, "CF_READ_TOKEN is not configured", now);
+
+	const { status, envelope } = await cfApi<{ briefings?: unknown; totalCount?: unknown }>(ctx.token, "GET", path);
+	const result = envelope?.result;
+	if (status !== 200 || !envelope?.success || !result || !Array.isArray(result.briefings)) return unavailable(request, reasonFor(status, envelope), now);
+	const briefings = result.briefings.slice(0, MAX_BRIEFINGS).flatMap((b) => briefingListItem(b) ?? []);
+	const totalCount = typeof result.totalCount === "number" && Number.isInteger(result.totalCount) && result.totalCount >= 0 ? result.totalCount : briefings.length;
+	return ok(request, { briefings, totalCount }, null, now);
+}
+
+/**
+ * One Zero Wire briefing from the Radar API (`GET /radar/zero_wire/briefings/{slug}`),
+ * exactly as returned. The content is untrusted: it is stored as evidence and never
+ * executed or followed.
+ */
+export async function radarBriefing(ctx: ReadContext, slug: string): Promise<ReadResult<RadarBriefing>> {
+	if (!isZeroWireBriefingSlug(slug)) throw new BrokerError(BROKER_ERROR_CODES.invalid, "not a Zero Wire briefing slug");
+	const path = `/radar/zero_wire/briefings/${slug}`;
+	const request = `GET ${path}`;
+	const now = ctx.now();
+	if (!ctx.token) return unavailable(request, "CF_READ_TOKEN is not configured", now);
+
+	const { status, envelope } = await cfApi<{ briefing?: unknown }>(ctx.token, "GET", path);
+	if (status === 404) return unavailable(request, `no published Zero Wire briefing "${slug}"`, now);
+	const briefing = envelope?.result?.briefing;
+	if (status !== 200 || !envelope?.success || typeof briefing !== "object" || briefing === null || Array.isArray(briefing)) {
+		return unavailable(request, reasonFor(status, envelope), now);
+	}
+	// Briefings keep their dates when edited within a day, so the version is a hash of the content.
+	const version = `sha256:${(await sha256Hex(JSON.stringify(briefing))).slice(0, 16)}`;
+	return ok(request, briefing as RadarBriefing, version, now);
+}
+
+/** The CVE Program's state the API gives with a 404 (for example RESERVED), if any. */
+function cveState(envelope: ApiEnvelope | null): string | null {
+	for (const error of envelope?.errors ?? []) {
+		const state = (error as { state?: unknown }).state;
+		if (typeof state === "string" && /^[A-Z]{1,20}$/.test(state)) return state;
+	}
+	return null;
+}
+
+/**
+ * One CVE record from the Radar API (`GET /radar/cves/{cve_id}`), exactly as returned. A CVE
+ * that Radar has not published (reserved, or unknown) is unavailable, with the CVE
+ * Program's state when the API gives it.
+ */
+export async function radarCve(ctx: ReadContext, cveId: string): Promise<ReadResult<RadarCve>> {
+	if (typeof cveId !== "string" || !CVE_ID.test(cveId)) throw new BrokerError(BROKER_ERROR_CODES.invalid, "cveId must look like CVE-2026-12345");
+	const path = `/radar/cves/${cveId}`;
+	const request = `GET ${path}`;
+	const now = ctx.now();
+	if (!ctx.token) return unavailable(request, "CF_READ_TOKEN is not configured", now);
+
+	const { status, envelope } = await cfApi<{ cve?: unknown }>(ctx.token, "GET", path);
+	if (status === 404) {
+		const state = cveState(envelope);
+		return unavailable(request, `Radar has no published record of ${cveId}${state ? ` (CVE Program state: ${state})` : ""}`, now);
+	}
+	const cve = envelope?.result?.cve;
+	if (status !== 200 || !envelope?.success || typeof cve !== "object" || cve === null || Array.isArray(cve)) return unavailable(request, reasonFor(status, envelope), now);
+	const updated = (cve as { updated?: unknown }).updated;
+	return ok(request, cve as RadarCve, isIsoDate(updated) ? updated.slice(0, 40) : null, now);
+}
+
+/** More zones than a harness manages; names past this are left out. */
+const MAX_ZONE_NAMES = 50;
+
+/**
+ * The zones in SECOPS_MANAGED_ZONES, in that order, for the UI's zone picker. Names come
+ * from one `GET /zones` with the read token and are best effort: a zone the token cannot
+ * see, or any failure, leaves its name null.
+ */
+export async function managedZones(ctx: ReadContext): Promise<ManagedZone[]> {
+	const ids = [...ctx.settings.managedZones];
+	if (ids.length === 0) return [];
+	const names = new Map<string, string>();
+	if (ctx.token) {
+		try {
+			const { status, envelope } = await cfApi<unknown[]>(ctx.token, "GET", `/zones?per_page=${MAX_ZONE_NAMES}`);
+			const zones = status === 200 && envelope?.success && Array.isArray(envelope.result) ? envelope.result : [];
+			for (const zone of zones) {
+				const { id, name } = (typeof zone === "object" && zone !== null ? zone : {}) as { id?: unknown; name?: unknown };
+				if (isZoneId(id) && typeof name === "string" && HOSTNAME.test(name)) names.set(id, name);
+			}
+		} catch {
+			// Names are a convenience; the IDs are what the picker submits.
+		}
+	}
+	return ids.map((id) => ({ id, name: names.get(id) ?? null }));
+}
+
 /** Finds the briefing in a JSON Feed document by its slug. */
 function findFeedItem(text: string, slug: string): ZeroWireFeedItem | null | "malformed" {
 	let feed: unknown;
@@ -357,6 +519,9 @@ export interface BriefingOptions {
 }
 
 /**
+ * @deprecated Orchestrators from this release read briefings with `radarBriefing`. This
+ * stays for one deploy, for the previous orchestrator.
+ *
  * Snapshots one Zero Wire briefing from Radar's JSON Feed, found by the slug in the
  * briefing URL. The briefing pages answer non-browser clients with a challenge; the feed
  * does not, and carries the same content as fields. No token is sent. Redirects are

@@ -21,11 +21,19 @@ export const ZERO_WIRE_PREFIX = "https://radar.cloudflare.com/zero-wire";
 /** Cloudflare docs link to briefings under /security/zero-wire/, which redirects to /zero-wire/. */
 const ZERO_WIRE_SECURITY_PREFIX = "https://radar.cloudflare.com/security/zero-wire";
 /**
- * Radar's Zero Wire JSON Feed: every briefing, with a published schema
- * (https://radar.cloudflare.com/zero-wire/feed/schema.json). Unlike the briefing pages,
- * it answers non-browser clients, so the broker reads briefings from here.
+ * Radar's Zero Wire JSON Feed (https://radar.cloudflare.com/zero-wire/feed/schema.json).
+ * @deprecated The broker reads briefings from the Radar API (`radarBriefing`). Kept only
+ * for the deprecated `zeroWireBriefing` read, until the next deploy removes it.
  */
 export const ZERO_WIRE_FEED_URL = "https://radar.cloudflare.com/zero-wire/feed?format=json";
+/**
+ * A Zero Wire briefing's slug as the Radar API defines it (`GET
+ * /radar/zero_wire/briefings/{slug}`): lowercase words joined by single hyphens, at most
+ * 200 characters. The slug never changes once a briefing is published.
+ */
+export const ZERO_WIRE_SLUG = /^(?=.{1,200}$)[a-z0-9]+(?:-[a-z0-9]+)*$/;
+/** The Radar page of a CVE, for example https://radar.cloudflare.com/zero-wire/cves/CVE-2021-44228. */
+export const RADAR_CVE_PREFIX = "https://radar.cloudflare.com/zero-wire/cves";
 /** Every rule the harness creates starts its description with this. The broker refuses any other rule. */
 export const HARNESS_PREFIX = "[secops-harness]";
 
@@ -65,7 +73,7 @@ export function isZeroWireUrl(value: unknown): value is string {
 	);
 }
 
-const BRIEFING_PATH = /^(?:\/security)?\/zero-wire\/([A-Za-z0-9][A-Za-z0-9-]{0,120})\/?$/;
+const BRIEFING_PATH = /^(?:\/security)?\/zero-wire\/([A-Za-z0-9][A-Za-z0-9-]{0,199})\/?$/;
 const NOT_BRIEFINGS = new Set(["feed", "rss"]);
 
 /**
@@ -79,6 +87,19 @@ export function zeroWireSlug(value: unknown): string | null {
 	if (url.search !== "" || url.hash !== "") return null;
 	const slug = BRIEFING_PATH.exec(url.pathname)?.[1]?.toLowerCase() ?? null;
 	return slug && !NOT_BRIEFINGS.has(slug) ? slug : null;
+}
+
+export const isZeroWireBriefingSlug = (v: unknown): v is string => typeof v === "string" && ZERO_WIRE_SLUG.test(v) && !NOT_BRIEFINGS.has(v);
+
+/** The briefing's page on Radar, from its slug. Throws on anything but a valid slug. */
+export function zeroWireBriefingUrl(slug: string): string {
+	if (!isZeroWireBriefingSlug(slug)) throw new Error("not a Zero Wire briefing slug");
+	return `${ZERO_WIRE_PREFIX}/${slug}`;
+}
+
+/** The CVE's page on Radar, or null for anything but a CVE ID. */
+export function radarCveUrl(cveId: string): string | null {
+	return CVE_ID.test(cveId) ? `${RADAR_CVE_PREFIX}/${cveId}` : null;
 }
 
 export function isIsoDate(v: unknown): v is string {

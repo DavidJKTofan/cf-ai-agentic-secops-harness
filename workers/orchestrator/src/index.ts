@@ -20,9 +20,14 @@ import {
 	type PurgeResult,
 	type EvidenceView,
 	type CaseTrigger,
+	type ManagedZone,
 	type OpenCaseInput,
 	type OpenCaseResult,
+	type RadarBriefingsBody,
+	type RadarBriefingsQuery,
+	type ReadResult,
 } from "@secops/shared";
+import { broker } from "./broker.ts";
 import { parseOpenCase } from "./case-input.ts";
 import {
 	audit,
@@ -272,5 +277,14 @@ export default class Cases extends WorkerEntrypoint<Env> implements CasesRpc {
 		const result = await purgeOldCases(this.env.DB, this.env.EVIDENCE, days, Date.now());
 		if (days !== null) log.info("retention purge", { days, deleted: result.deleted.length, skipped: result.skipped });
 		return result;
+	}
+
+	/** The broker checks the query and every item; the list is for the UI and never reaches a model. */
+	listZeroWireBriefings(query: RadarBriefingsQuery): Promise<ReadResult<RadarBriefingsBody>> {
+		return broker(this.env).radarBriefings(query);
+	}
+
+	managedZones(): Promise<ManagedZone[]> {
+		return broker(this.env).managedZones();
 	}
 }

@@ -5,7 +5,7 @@ import { setupNetwork } from "@msw/cloudflare";
 import { delay, http, HttpResponse } from "msw";
 import { ZERO_WIRE_FEED_URL, type BrokerRpc } from "@secops/shared";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
-import { checkWindow, getPhaseEntrypoint, managedRules, zeroWireBriefing } from "../src/read.ts";
+import { checkWindow, getPhaseEntrypoint, managedRules, managedZones, radarBriefing, radarBriefings, radarCve, zeroWireBriefing } from "../src/read.ts";
 import { readSettings } from "../src/settings.ts";
 import { ACCOUNT_ID, UNMANAGED_ZONE, ZONES } from "./bindings.ts";
 import { FakeCloudflare } from "./fake-cloudflare.ts";
@@ -276,7 +276,7 @@ describe("Intel and Threat Events", () => {
 	});
 });
 
-describe("zeroWireBriefing", () => {
+describe("zeroWireBriefing (deprecated)", () => {
 	const url = "https://radar.cloudflare.com/zero-wire/nginx2root";
 	const FEED = "https://radar.cloudflare.com/zero-wire/feed";
 	const item = (slug: string) => ({
@@ -485,6 +485,220 @@ describe("managedRules", () => {
 
 		network.use(http.get(RULESET_URL, () => HttpResponse.json({ success: false, errors: [{ code: 10429, message: "Too many requests" }] }, { status: 429 })));
 		await expect(broker.managedRules(ZONES[0]!, CLOUDFLARE_MANAGED_RULESET)).rejects.toThrow(/\[E_RETRYABLE\]/);
+	});
+});
+
+describe("Radar Zero Wire briefings", () => {
+	const API = "https://api.cloudflare.com/client/v4";
+	const LIST = `${API}/radar/zero_wire/briefings`;
+	const listed = (slug: string, extra: Record<string, unknown> = {}) => ({
+		slug,
+		title: `Title of ${slug}`,
+		mainAction: "PATCH",
+		tags: ["RCE"],
+		cves: ["CVE-2026-141110"],
+		summary: "S".repeat(800),
+		risk: "R",
+		recommendedAction: "Upgrade.",
+		mitigationAvailable: true,
+		lastReviewed: "2026-12-10",
+		datePublished: "2026-12-10",
+		dateModified: "2026-12-11",
+		...extra,
+	});
+
+	it("lists briefings with the read token, sending the CVE in upper case, the query and a capped limit", async () => {
+		const seen: Array<{ auth: string | null; params: Record<string, string> }> = [];
+		network.use(
+			http.get(LIST, ({ request }) => {
+				seen.push({ auth: request.headers.get("authorization"), params: Object.fromEntries(new URL(request.url).searchParams) });
+				return HttpResponse.json({ success: true, errors: [], result: { briefings: [listed("citrix-netscaler-adc-gateway-memory-flaws")], totalCount: 1 } });
+			}),
+		);
+		const result = await broker.radarBriefings({ cve: " cve-2026-141115 ", limit: 500 });
+		expect(result).toMatchObject({ available: true, request: "GET /radar/zero_wire/briefings?cve=CVE-2026-141115&limit=100" });
+		expect(result.body).toEqual({
+			briefings: [
+				{
+					slug: "citrix-netscaler-adc-gateway-memory-flaws",
+					title: "Title of citrix-netscaler-adc-gateway-memory-flaws",
+					cves: ["CVE-2026-141110"],
+					tags: ["RCE"],
+					summary: "S".repeat(600),
+					mainAction: "PATCH",
+					mitigationAvailable: true,
+					datePublished: "2026-12-10",
+					dateModified: "2026-12-11",
+				},
+			],
+			totalCount: 1,
+		});
+		await broker.radarBriefings({ query: "  nginx root  " });
+		expect(seen).toEqual([
+			{ auth: `Bearer ${env.CF_READ_TOKEN}`, params: { cve: "CVE-2026-141115", limit: "100" } },
+			{ auth: `Bearer ${env.CF_READ_TOKEN}`, params: { query: "nginx root", limit: "50" } },
+		]);
+		expect(result.request).not.toContain(env.CF_READ_TOKEN);
+	});
+
+	it("drops briefings with an unusable slug and checks every field it keeps", async () => {
+		network.use(
+			http.get(LIST, () =>
+				HttpResponse.json({
+					success: true,
+					result: {
+						briefings: [
+							listed("../../accounts"),
+							listed("Upper-Case"),
+							"nope",
+							listed("ok-one", { cves: ["CVE-2026-0001", "not a cve", "cve-2026-0001", 7], dateModified: "yesterday", mainAction: undefined, mitigationAvailable: "yes", title: "" }),
+						],
+						totalCount: 40,
+					},
+				}),
+			),
+		);
+		const result = await broker.radarBriefings({});
+		expect(result.body).toEqual({
+			briefings: [
+				{
+					slug: "ok-one",
+					title: "ok-one",
+					cves: ["CVE-2026-0001"],
+					tags: ["RCE"],
+					summary: "S".repeat(600),
+					mainAction: null,
+					mitigationAvailable: false,
+					datePublished: "2026-12-10",
+					dateModified: null,
+				},
+			],
+			totalCount: 40,
+		});
+	});
+
+	it("refuses a malformed CVE, a query outside 2 to 200 characters or a bad limit, before any request", async () => {
+		let requests = 0;
+		network.use(
+			http.get(LIST, () => {
+				requests++;
+				return HttpResponse.json({ success: true, result: { briefings: [], totalCount: 0 } });
+			}),
+		);
+		await expect(broker.radarBriefings({ cve: "CVE-26-1" })).rejects.toThrow(/\[E_INVALID\]/);
+		await expect(broker.radarBriefings({ cve: 7 as never })).rejects.toThrow(/\[E_INVALID\]/);
+		await expect(broker.radarBriefings({ query: " x " })).rejects.toThrow(/\[E_INVALID\]/);
+		await expect(broker.radarBriefings({ query: "x".repeat(201) })).rejects.toThrow(/\[E_INVALID\]/);
+		await expect(broker.radarBriefings({ limit: 0 })).rejects.toThrow(/\[E_INVALID\]/);
+		expect(requests).toBe(0);
+	});
+
+	it("reports a refused token as unavailable with the API's error, and a missing token without a request", async () => {
+		network.use(http.get(LIST, () => HttpResponse.json({ success: false, errors: [{ code: 10000, message: "Authentication error" }] }, { status: 403 })));
+		expect(await broker.radarBriefings({})).toMatchObject({ available: false, reason: "not authorized for this source (10000: Authentication error)", body: null });
+		const ctx = { token: undefined, settings: readSettings(env), now: Date.now };
+		expect(await radarBriefings(ctx, {})).toMatchObject({ available: false, reason: "CF_READ_TOKEN is not configured" });
+		expect(await radarBriefing(ctx, "nginx2root")).toMatchObject({ available: false, reason: "CF_READ_TOKEN is not configured" });
+		expect(await radarCve(ctx, "CVE-2026-0001")).toMatchObject({ available: false, reason: "CF_READ_TOKEN is not configured" });
+	});
+
+	it("reads one briefing by its slug, exactly as returned, with a content hash as its version", async () => {
+		const briefing = { slug: "nginx2root", title: "nginx", cves: ["CVE-2026-1"], productCoverage: { mitigations: { waf: { rules: [{ name: "N", plans: ["PAID"], cves: [], defaultAction: "BLOCK" }] } } } };
+		let auth: string | null = null;
+		network.use(
+			http.get(`${LIST}/nginx2root`, ({ request }) => {
+				auth = request.headers.get("authorization");
+				return HttpResponse.json({ success: true, errors: [], result: { briefing } });
+			}),
+		);
+		const result = await broker.radarBriefing("nginx2root");
+		expect(result).toMatchObject({ available: true, request: "GET /radar/zero_wire/briefings/nginx2root", body: briefing });
+		expect(result.sourceVersion).toMatch(/^sha256:[0-9a-f]{16}$/);
+		expect(auth).toBe(`Bearer ${env.CF_READ_TOKEN}`);
+	});
+
+	it("reports an unknown briefing as unavailable, and refuses a malformed slug before any request", async () => {
+		network.use(http.get(`${LIST}/gone`, () => HttpResponse.json({ success: false, errors: [{ code: 7003, message: "Briefing gone not found" }], result: {} }, { status: 404 })));
+		expect(await broker.radarBriefing("gone")).toMatchObject({ available: false, reason: 'no published Zero Wire briefing "gone"' });
+		for (const slug of ["../zones", "Nginx2root", "a--b", "-a", "feed", "x".repeat(201), ""]) {
+			await expect(broker.radarBriefing(slug)).rejects.toThrow(/\[E_INVALID\]/);
+		}
+	});
+});
+
+describe("Radar CVE records", () => {
+	const CVE_URL = "https://api.cloudflare.com/client/v4/radar/cves/:id";
+
+	it("reads one CVE record exactly as returned, with its update time as the version", async () => {
+		const cve = { id: "CVE-2021-44228", state: "PUBLISHED", updated: "2026-12-01T10:00:00.000Z", severity: "CRITICAL", kev: { dateAdded: "2021-12-10" } };
+		let id: unknown = null;
+		network.use(
+			http.get(CVE_URL, ({ params }) => {
+				id = params.id;
+				return HttpResponse.json({ success: true, result: { cve } });
+			}),
+		);
+		expect(await broker.radarCve("CVE-2021-44228")).toMatchObject({
+			available: true,
+			request: "GET /radar/cves/CVE-2021-44228",
+			sourceVersion: "2026-12-01T10:00:00.000Z",
+			body: cve,
+		});
+		expect(id).toBe("CVE-2021-44228");
+	});
+
+	it("reports a CVE Radar has not published as unavailable, with the CVE Program's state", async () => {
+		network.use(
+			http.get(CVE_URL, () =>
+				HttpResponse.json({ success: false, errors: [{ code: 7003, message: "CVE not found", state: "RESERVED" }] }, { status: 404 }),
+			),
+		);
+		expect(await broker.radarCve("CVE-2026-999999")).toMatchObject({
+			available: false,
+			reason: "Radar has no published record of CVE-2026-999999 (CVE Program state: RESERVED)",
+		});
+	});
+
+	it("refuses anything but an upper-case CVE ID before any request", async () => {
+		for (const id of ["cve-2021-44228", "CVE-2021-1", "CVE-2021-44228/../../zones", "", 7]) {
+			await expect(broker.radarCve(id as string)).rejects.toThrow(/\[E_INVALID\]/);
+		}
+	});
+});
+
+describe("managedZones", () => {
+	const ZONES_URL = "https://api.cloudflare.com/client/v4/zones";
+
+	it("lists every managed zone in order, named from one zone list read with the read token", async () => {
+		let auth: string | null = null;
+		network.use(
+			http.get(ZONES_URL, ({ request }) => {
+				auth = request.headers.get("authorization");
+				return HttpResponse.json({
+					success: true,
+					result: [
+						{ id: ZONES[1], name: "shop.example.com" },
+						{ id: UNMANAGED_ZONE, name: "other.example.com" },
+						{ id: ZONES[0], name: "<b>not a hostname</b>" },
+					],
+				});
+			}),
+		);
+		const zones = await broker.managedZones();
+		expect(zones.map((z) => z.id)).toEqual(ZONES);
+		expect(zones[0]).toEqual({ id: ZONES[0], name: null });
+		expect(zones[1]).toEqual({ id: ZONES[1], name: "shop.example.com" });
+		expect(zones.some((z) => z.id === UNMANAGED_ZONE)).toBe(false);
+		expect(auth).toBe(`Bearer ${env.CF_READ_TOKEN}`);
+	});
+
+	it("still lists the zones, unnamed, when the names cannot be read", async () => {
+		network.use(http.get(ZONES_URL, () => HttpResponse.json({ success: false, errors: [{ code: 9109, message: "no access" }] }, { status: 403 })));
+		expect((await broker.managedZones()).every((z) => z.name === null)).toBe(true);
+		network.use(http.get(ZONES_URL, () => HttpResponse.json({ success: false }, { status: 503 })));
+		expect((await broker.managedZones()).map((z) => z.name)).toEqual(ZONES.map(() => null));
+		expect(await managedZones({ token: undefined, settings: readSettings(env), now: Date.now })).toEqual(ZONES.map((id) => ({ id, name: null })));
+		expect(await managedZones({ token: "t", settings: readSettings({}), now: Date.now })).toEqual([]);
 	});
 });
 

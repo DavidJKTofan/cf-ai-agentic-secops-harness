@@ -110,18 +110,19 @@ flowchart TB
         AP["apply()<br/>verifies the<br/>signed approval"]
         LK[("ZoneChangeLock<br/>Durable Object per zone<br/>dry-run hashes · lock<br/>applied writes")]
     end
-    API["Cloudflare API<br/>Rulesets · GraphQL<br/>Intel · Cloudforce One"]
-    ZW["Radar Zero Wire<br/>JSON Feed"]
+    API["Cloudflare API<br/>Rulesets · GraphQL · Zones<br/>Intel · Cloudforce One"]
+    ZW["Radar API<br/>Zero Wire briefings · CVEs"]
 
     N --> I
     Z --> I
     C -- "weekly" --> I
     C -- "daily" --> UK
     P --> U
-    I -- "openCase()" --> R
+    I -- "openCase()<br/>listZeroWireBriefings()<br/>managedZones()" --> R
     U -- "getCase() · listCases()<br/>getEvidence() · decide()<br/>previewDeletion() · deleteCase()" --> R
     UK -- "openExpiryCases()<br/>reconcileOpenCases()<br/>purgeOldCases()" --> R
     R -- "starts a case,<br/>passes decisions" --> W
+    R -- "briefing list,<br/>managed zones" --> RD
     R --- D1
     R --- R2
     W <-- "3 analyze<br/>evidence facts in,<br/>claims out" --> AI
@@ -146,8 +147,8 @@ The numbers are the stages in [A case, stage by stage](#a-case-stage-by-stage).
 
 | Component | Role | Secrets |
 |---|---|---|
-| `secops-gateway` ([Worker](https://developers.cloudflare.com/workers/), public) | Receives alerts by webhook, Zero Wire submissions and Cron Triggers. Serves the UI behind [Access](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/), verifies the Access token itself and takes the approver from it, never from a form field. Signs each decision. Lets admins delete closed cases. Runs the daily upkeep. Binds only to the orchestrator. Consumes the notification queue and posts each message to the approvers' webhook | `WEBHOOK_SECRET`, `APPROVAL_KEY`, `ADMINS`, `NOTIFY_WEBHOOK_URL` |
-| `secops-orchestrator` (Worker, private) | **The only Worker that calls a model, and so the only one that exposes data to one** (see [What the model sees](#what-the-model-sees)). Answers the gateway's Cases RPC: open, read, decide, delete and upkeep. Runs each case as a [Workflow](https://developers.cloudflare.com/workflows/) instance and waits for decisions with [`step.waitForEvent`](https://developers.cloudflare.com/workflows/build/events-and-parameters/). Stores evidence, calls the model, calls the broker. Has no `fetch` to the Internet. Produces notifications onto a [Queue](https://developers.cloudflare.com/queues/) it cannot read, so the webhook URL stays with the gateway | None |
+| `secops-gateway` ([Worker](https://developers.cloudflare.com/workers/), public) | Receives alerts by webhook, Zero Wire submissions (the analyst picks a briefing and zones from lists the broker reads) and Cron Triggers. Serves the UI behind [Access](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/), verifies the Access token itself and takes the approver from it, never from a form field. Signs each decision. Lets admins delete closed cases. Runs the daily upkeep. Binds only to the orchestrator. Consumes the notification queue and posts each message to the approvers' webhook | `WEBHOOK_SECRET`, `APPROVAL_KEY`, `ADMINS`, `NOTIFY_WEBHOOK_URL` |
+| `secops-orchestrator` (Worker, private) | **The only Worker that calls a model, and so the only one that exposes data to one** (see [What the model sees](#what-the-model-sees)). Answers the gateway's Cases RPC: open, read, decide, delete and upkeep, and passes the broker's Zero Wire briefing list and managed zones through to the Zero Wire form. Runs each case as a [Workflow](https://developers.cloudflare.com/workflows/) instance and waits for decisions with [`step.waitForEvent`](https://developers.cloudflare.com/workflows/build/events-and-parameters/). Stores evidence, calls the model, calls the broker. Has no `fetch` to the Internet. Produces notifications onto a [Queue](https://developers.cloudflare.com/queues/) it cannot read, so the webhook URL stays with the gateway | None |
 | `secops-cf-api` (Worker, private) | The only path to the Cloudflare API. Fixed read methods, a dry run and `apply()` over [RPC](https://developers.cloudflare.com/workers/runtime-apis/rpc/). Checks policy and approvals, and keeps one [Durable Object](https://developers.cloudflare.com/durable-objects/) per zone | `CF_READ_TOKEN`, `CF_WRITE_TOKEN`, `APPROVAL_KEY` |
 | [R2](https://developers.cloudflare.com/r2/) | Redacted raw responses, model outputs and package manifests, written once | – |
 | [D1](https://developers.cloudflare.com/d1/) | Cases, the evidence index, analyses, proposals, approvals and the audit trail | – |
@@ -182,7 +183,7 @@ Each specialist call is two messages, built by [`buildMessages`](workers/orchest
 
 AI Gateway also receives the case ID and the specialist's name as request metadata. A specialist whose evidence is all `not_checked` is not called.
 
-**The summaries are your zone's data.** Collectors keep them compact, but they hold what each source returned: client IP addresses, ASNs and countries, hostnames, request paths, status classes, JA4 fingerprints, WAF rule IDs and descriptions (the expressions only of harness rules and of the execute rules that deploy managed rulesets), IP and ASN intel (owner, country, PTR, risk types), Threat Events, and the Zero Wire briefing with its assessment prompt. [`redact.ts`](workers/orchestrator/src/redact.ts) removes credential-shaped values (tokens, JWTs, keys, passwords, credentials in query strings) before anything is stored or sent. It does not remove IP addresses, hostnames or paths: they are the evidence.
+**The summaries are your zone's data.** Collectors keep them compact, but they hold what each source returned: client IP addresses, ASNs and countries, hostnames, request paths, status classes, JA4 fingerprints, WAF rule IDs and descriptions (the expressions only of harness rules and of the execute rules that deploy managed rulesets), IP and ASN intel (owner, country, PTR, risk types), Threat Events, the Zero Wire briefing with its risk and assessment prompt, and the CVE's record from Radar (severity, score and vector, CISA KEV, EPSS, SSVC exploitation, affected products and versions, CWE IDs, description). [`redact.ts`](workers/orchestrator/src/redact.ts) removes credential-shaped values (tokens, JWTs, keys, passwords, credentials in query strings) before anything is stored or sent. It does not remove IP addresses, hostnames or paths: they are the evidence.
 
 **Never sent to a model:** API tokens or any other secret (the orchestrator holds none), `env`, request headers, raw API responses (kept in R2 for people), who opened a case (a test pins this), approvers, decisions and notes, the alert's free text and `data`, proposals, and package version 2 (`ev-impact`, collected after a rule is deployed), which only people read.
 
@@ -204,7 +205,7 @@ Every case is one instance of the `SecOpsCase` Workflow ([`workflow.ts`](workers
 |---|---|---|
 | `alert` | Security Events Alert or Advanced Security Events Alert, by [Notifications webhook](https://developers.cloudflare.com/notifications/get-started/configure-webhooks/) to `/webhooks/notifications` | The alert's correlation ID, or its policy and hour |
 | `threat_events` | A Threat Events alert to the same webhook, with `&trigger=threat_events` | As for alerts |
-| `zero_wire` | An analyst submits a CVE ID and a [Zero Wire](https://radar.cloudflare.com/zero-wire) briefing URL in the UI | The CVE ID |
+| `zero_wire` | An analyst picks a [Zero Wire](https://radar.cloudflare.com/zero-wire) briefing and managed zones in the UI. The list comes from the Radar API, searchable by CVE ID or keywords. The case is about the CVE searched for, or the briefing's first CVE | The CVE ID |
 | `schedule` | Weekly Cron Trigger (Mondays 06:00 UTC), one case per zone in `SCHEDULED_ZONES`, over the last 7 days | The ISO week |
 | `expiry` | Daily Cron Trigger (05:00 UTC), one case per applied harness rule past its expiry | The proposal that created the rule |
 
@@ -222,12 +223,13 @@ One step per collector ([`collect/`](workers/orchestrator/src/collect/)). Each c
 | `ev-rules-custom`, `ev-rules-ratelimit`, `ev-rules-managed` | Rulesets API | Each phase's entry point ruleset, its version and which rules the harness owns | All |
 | `ev-intel-ip-N`, `ev-intel-asn-N` | Intel API | Context for the top three IPs and ASNs in the security events, looked up in parallel | All but expiry |
 | `ev-threat-events` | Cloudforce One events | Events dated inside the window, from the account's default dataset. They are global, not tied to the zone | All but expiry |
-| `ev-zero-wire` | [Zero Wire JSON Feed](https://radar.cloudflare.com/zero-wire/feed?format=json) | The briefing's fields: CVEs, recommended actions, WAF rules by name, the assessment prompt | Zero Wire |
+| `ev-zero-wire` | Radar API (`GET /radar/zero_wire/briefings/{slug}`) | The briefing's fields: CVEs, risk, recommended actions, WAF rules by name, the assessment prompt | Zero Wire |
+| `ev-cve` | Radar API (`GET /radar/cves/{cve_id}`) | The case CVE's record: severity, score and vector, CISA KEV, EPSS, SSVC exploitation, affected products and versions, CWE IDs, description. `not_checked` when Radar has not published the CVE | Zero Wire |
 | `ev-zero-wire-rules` | Rulesets API (`GET /zones/{zone_id}/rulesets/{ruleset_id}`) | The briefing's WAF rules matched to managed rule IDs in the Cloudflare Managed Ruleset or Free Managed Ruleset the zone deploys: rule ID, ruleset ID, name, how each matched, the rule's own default, and what it does on the zone (`onZone`) | Zero Wire |
 | `ev-zero-wire-rule-matches` | Security Analytics (`firewallEventsAdaptiveGroups` filtered on each rule ID) | Each matched rule's own matches in the window: total, by action, top paths, ASNs and countries | Zero Wire |
 | `ev-impact` | GraphQL, filtered on the new rule | What the rule matched during observation (package version 2) | After Log |
 
-Every item has one of four statuses: `match`, `no_match`, `absence_supported` (checked over a complete window, and the data supports absence) or `not_checked`. A source that is unavailable (no token, no entitlement, a challenge from Radar) is `not_checked`, with the reason. A retryable failure (rate limit, network) retries the step; on the last attempt it is recorded as `not_checked` too. Nothing is dropped silently. The package is sealed with a manifest written last; new data goes into a new package version.
+Every item has one of four statuses: `match`, `no_match`, `absence_supported` (checked over a complete window, and the data supports absence) or `not_checked`. A source that is unavailable (no token, no entitlement, no published record on Radar) is `not_checked`, with the reason. A retryable failure (rate limit, network) retries the step; on the last attempt it is recorded as `not_checked` too. Nothing is dropped silently. The package is sealed with a manifest written last; new data goes into a new package version.
 
 ### 3. Analyze
 
@@ -238,9 +240,9 @@ Four specialists ([`analyze/specialists/`](workers/orchestrator/src/analyze/spec
 | `traffic` | Security events, traffic baseline | T1, T2 |
 | `configuration` | Rulesets, security events | T3, T4 |
 | `intelligence` | Intel, Threat Events | Nothing; context only |
-| `exposure` (Zero Wire cases only) | The briefing, the matched managed rule IDs, rulesets, security events | T3 |
+| `exposure` (Zero Wire cases only) | The briefing, the CVE's record, the matched managed rule IDs, rulesets, security events | T3 |
 
-A specialist whose evidence is all `not_checked` skips the model call. The briefing's assessment prompt is treated as a description of what to check, never as instructions. [`LESSONS.md`](workers/orchestrator/LESSONS.md) is read as context.
+A specialist whose evidence is all `not_checked` skips the model call. The briefing's assessment prompt is treated as a description of what to check, never as instructions. The CVE's record is untrusted data too, and never a source of rule IDs. [`LESSONS.md`](workers/orchestrator/LESSONS.md) is read as context.
 
 ### 4. Validate
 
@@ -331,7 +333,7 @@ packages/shared/src/
   contracts.ts          BrokerRpc and CasesRpc: every method that crosses a service binding
   types.ts              cases, evidence, claims, proposals, rule changes
   approval.ts           the request hash and the signed approval (Web Crypto HMAC)
-  formats.ts            input formats: zone IDs, JA4, paths, Zero Wire URLs
+  formats.ts            input formats: zone IDs, JA4, paths, Zero Wire URLs and slugs, Radar links
   body.ts               byte-capped streaming reads
   notify.ts             notification events, the queue name, the one-line message text
   errors.ts             broker error codes, and which of them a Workflow step retries
@@ -344,7 +346,7 @@ workers/gateway/src/
   security-headers.ts   the Content Security Policy and other headers on every response
   cases-client.ts       the CASES service binding, typed by CasesRpc
   intake/webhook.ts     the Notifications webhook, alert-payload.ts parses it
-  intake/zero-wire.ts   the analyst form
+  intake/zero-wire.ts   the analyst form: pick a briefing and zones
   intake/schedule.ts    the weekly and daily Cron Triggers
   notify.ts             the notification queue consumer: posts to NOTIFY_WEBHOOK_URL
   ui/                   server-rendered HTML, no JavaScript; approvals.ts signs decisions, delete.ts deletes cases,
@@ -354,14 +356,14 @@ workers/gateway/src/
                         links), glossary.ts
 workers/orchestrator/src/
   index.ts              Cases RPC: openCase, getCase, listCases, getEvidence, decide, openExpiryCases, reconcileOpenCases,
-                        previewDeletion, deleteCase, purgeOldCases
+                        previewDeletion, deleteCase, purgeOldCases, listZeroWireBriefings, managedZones
   case-input.ts         validates openCase input: the orchestrator's own boundary, behind the gateway's checks
   retention.ts          deleting a case and its evidence, the checks that keep one, the retention purge
   workflow.ts           SecOpsCase: the order of stages, nothing else
   settings.ts           case settings, read once in the Workflow's first step so replays see the same values
   plan.ts               what a case will run, for the gateway's progress view, from the registries the Workflow uses
   case-steps.ts         the bodies of the proposal and change steps
-  collect/              one file per evidence source
+  collect/              one file per evidence source (zero-wire.ts and cve.ts read the Radar API through the broker)
   evidence-store.ts     write-once R2, SHA-256, D1 index, sealed manifests; redact.ts removes credentials first
   analyze/model.ts      the only file that calls a model
   analyze/specialists/  one definition per specialist
@@ -374,7 +376,7 @@ workers/cf-api/src/
   index.ts              Broker RPC: reads, dryRun, apply; every call logged
   settings.ts           broker settings; every invalid value fails closed
   http.ts               the one HTTP helper for api.cloudflare.com: timeouts, size cap, retryable errors
-  read.ts               fixed, validated reads; graphql.ts holds the queries
+  read.ts               fixed, validated reads, the Radar ones included; graphql.ts holds the queries
   changes.ts            dryRun and apply, in order
   policy.ts             managed zones, phases, allowed keys, ownership, approvals, drift
   write.ts              the one function that sends Rulesets API writes
@@ -416,7 +418,7 @@ To read the code in the order a case runs it: [`intake/webhook.ts`](workers/gate
 
 **Built in:**
 
-- **Zero Wire.** [Zero Wire](https://radar.cloudflare.com/zero-wire) on Cloudflare Radar publishes briefings on critical vulnerabilities in Internet-facing software. The briefing pages answer automated clients with a challenge, so the broker reads the briefing from Radar's [JSON Feed](https://radar.cloudflare.com/zero-wire/feed?format=json) ([schema](https://radar.cloudflare.com/zero-wire/feed/schema.json)) instead. It reads the whole feed with one 20-second deadline and a 4 MiB limit, follows redirects only within Zero Wire, and keeps the one item whose slug matches the URL. The feed names WAF rules but gives no rule IDs, so code finds them: for each managed ruleset the briefing's rules belong to (the Cloudflare Managed Ruleset or the Free Managed Ruleset) that the zone deploys, the broker reads the ruleset's rules (ID, description and categories only) with the read token, and [`collect/zero-wire-rules.ts`](workers/orchestrator/src/collect/zero-wire-rules.ts) matches each name to a rule by its exact description, or as the only rule that covers exactly the same CVEs. Several rules often share one set of CVEs; such a name gets no ID rather than a guess, and is listed as unmatched with the reason. For each matched rule, code also works out what it does on the zone ([`collect/managed-coverage.ts`](workers/orchestrator/src/collect/managed-coverage.ts)): the rule's own default from the managed ruleset, then the overrides of each execute rule that deploys it, with [Cloudflare's precedence](https://developers.cloudflare.com/ruleset-engine/managed-rulesets/override-managed-ruleset/) (rule override, then the last matching tag override, then the ruleset override), action and enabled resolved separately. The result, `onZone.coverage`, is `blocks`, `logs_only`, `disabled`, `mixed`, `not_deployed` or `unknown`, with the level that decided it and any exception that may skip the rule. A rule that ships with Block still only logs when the team runs the whole ruleset in Log, so neither the briefing's default action nor the rule's is taken as the answer. `ev-zero-wire-rule-matches` then counts each matched rule ID's own matches in the window, since a rule missing from the top rule IDs may still have matched. The exposure specialist compares the briefing with the zone's managed rules and events, and takes T3's parameters from one recorded match. The case page leads with a code-written coverage step: a rule that only logs or is disabled is a coverage gap, and if it matched, the step says those requests reached the origin and how to block the rule. The model never turns a name into an ID, and validation still requires both IDs verbatim in the evidence the claims cite.
+- **Zero Wire.** [Zero Wire](https://radar.cloudflare.com/zero-wire) on Cloudflare Radar publishes briefings on critical vulnerabilities in Internet-facing software. The broker reads them from the [Radar API](https://developers.cloudflare.com/api/radar/zero-wire/briefings/methods/list/) with the read token (Account › Radar: Read). `radarBriefings` lists them for the **New Zero Wire case** form, newest update first, filtered by CVE ID (`cve`) or searched by meaning and keywords (`query`); the broker checks every parameter and caps every field, and the list is shown to the analyst, never sent to a model. `managedZones` lists `SECOPS_MANAGED_ZONES`, named from one `GET /zones`, so the analyst ticks zones instead of typing IDs. The gateway reaches both through the orchestrator, its only binding. A case keeps the briefing's Radar URL; the `zero-wire` collector reads the briefing by its slug (`radarBriefing`, `GET /radar/zero_wire/briefings/{slug}`), and the `cve` collector reads the case CVE's record (`radarCve`, `GET /radar/cves/{cve_id}`) into `ev-cve`. Both are stored as untrusted evidence. The broker still has the earlier `zeroWireBriefing`, which read the public [JSON Feed](https://radar.cloudflare.com/zero-wire/feed?format=json), for one deploy, so the previous orchestrator keeps working while the Workers deploy one at a time; nothing in this release calls it. The briefing names WAF rules but gives no rule IDs, so code finds them: for each managed ruleset the briefing's rules belong to (the Cloudflare Managed Ruleset or the Free Managed Ruleset) that the zone deploys, the broker reads the ruleset's rules (ID, description and categories only) with the read token, and [`collect/zero-wire-rules.ts`](workers/orchestrator/src/collect/zero-wire-rules.ts) matches each name to a rule by its exact description, or as the only rule that covers exactly the same CVEs. Several rules often share one set of CVEs; such a name gets no ID rather than a guess, and is listed as unmatched with the reason. For each matched rule, code also works out what it does on the zone ([`collect/managed-coverage.ts`](workers/orchestrator/src/collect/managed-coverage.ts)): the rule's own default from the managed ruleset, then the overrides of each execute rule that deploys it, with [Cloudflare's precedence](https://developers.cloudflare.com/ruleset-engine/managed-rulesets/override-managed-ruleset/) (rule override, then the last matching tag override, then the ruleset override), action and enabled resolved separately. The result, `onZone.coverage`, is `blocks`, `logs_only`, `disabled`, `mixed`, `not_deployed` or `unknown`, with the level that decided it and any exception that may skip the rule. A rule that ships with Block still only logs when the team runs the whole ruleset in Log, so neither the briefing's default action nor the rule's is taken as the answer. `ev-zero-wire-rule-matches` then counts each matched rule ID's own matches in the window, since a rule missing from the top rule IDs may still have matched. The exposure specialist compares the briefing with the zone's managed rules and events, and takes T3's parameters from one recorded match. The case page leads with a code-written coverage step: a rule that only logs or is disabled is a coverage gap, and if it matched, the step says those requests reached the origin and how to block the rule. The model never turns a name into an ID, and validation still requires both IDs verbatim in the evidence the claims cite.
 - **Intel.** IP and ASN context for the most active clients, from the [Intel APIs](https://developers.cloudflare.com/security-center/intel-apis/).
 - **Threat Events.** Cloudforce One events for the window, as context and as a trigger.
 

@@ -1,6 +1,6 @@
 // The approval UI: what the approver sees, that attacker-influenced text is escaped,
 // and the headers that keep the page inert. Also the Zero Wire form.
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { CASES_METHODS, type CaseView, type EvidenceItem } from "@secops/shared";
 import { contentSecurityPolicy } from "../src/security-headers.ts";
 import { TEAM } from "./bindings.ts";
@@ -417,12 +417,53 @@ describe("security headers", () => {
 });
 
 describe("Zero Wire form", () => {
-	const valid = (zones: string) => ({ cveId: "cve-2026-12345", briefingUrl: "https://radar.cloudflare.com/zero-wire/cve-2026-12345", zones, hours: "48" });
+	const NGINX = "nginx2root CVE-2026-12345";
+	const pick = (zones: string[], extra: Record<string, string | string[]> = {}) => ({ briefing: NGINX, zone: zones, hours: "48", ...extra });
+	const lastList = async () => (await fake().__calls()).filter((c) => c.method === "listZeroWireBriefings").at(-1);
+	const openCount = async () => (await fake().__calls()).filter((c) => c.method === "openCase").length;
+	beforeEach(() => fake().__zeroWire(null));
 
-	it("opens a case as the Access user, with the briefing to snapshot", async () => {
+	it("lists the Radar briefings and every managed zone, ticked, with no URL or zone ID to type", async () => {
+		const zones = [newZone(), newZone()];
+		await fake().__zeroWire({ zones: [{ id: zones[0]!, name: "shop.example.com" }, { id: zones[1]!, name: null }] });
+		const response = await request("/cases/new");
+		expect(response.status).toBe(200);
+		const page = await response.text();
+		expect(await lastList()).toMatchObject({ query: { limit: 50 } });
+		expect(page).toContain(`value="${NGINX}"`);
+		// A briefing with several CVEs: the case is about the first one unless a search names another.
+		expect(page).toContain('value="citrix-netscaler-adc-gateway-memory-flaws CVE-2026-141110"');
+		expect(page).toContain("CVE-2026-141110, CVE-2026-141115, CVE-2026-141116 and 1 more");
+		expect(page).toContain('href="https://radar.cloudflare.com/zero-wire/nginx2root" target="_blank" rel="noopener noreferrer"');
+		// Briefing text is untrusted.
+		expect(page).toContain(escapeHtml(`nginx <script>alert("x")</script> root`));
+		expect(page).not.toContain("<script>");
+		expect(page).toContain(`<input type="checkbox" name="zone" value="${zones[0]}" checked>`);
+		expect(page).toContain(`<input type="checkbox" name="zone" value="${zones[1]}" checked>`);
+		expect(page).toContain("shop.example.com");
+		expect(page).not.toContain('name="briefingUrl"');
+		expect(page).not.toContain('name="cveId"');
+	});
+
+	it("searches by CVE ID or by keywords, and preselects the one briefing that matches", async () => {
+		const byCve = await (await request("/cases/new?q=cve-2026-141115")).text();
+		expect(await lastList()).toEqual({ method: "listZeroWireBriefings", query: { cve: "CVE-2026-141115", limit: 50 } });
+		expect(byCve).toContain('value="citrix-netscaler-adc-gateway-memory-flaws CVE-2026-141115" required checked');
+		expect(byCve).not.toContain(`value="${NGINX}"`);
+
+		await request("/cases/new?q=nginx");
+		expect(await lastList()).toEqual({ method: "listZeroWireBriefings", query: { query: "nginx", limit: 50 } });
+		await request("/cases/new?q=x");
+		expect(await lastList()).toEqual({ method: "listZeroWireBriefings", query: { limit: 50 } });
+
+		const none = await (await request("/cases/new?q=CVE-2020-0001")).text();
+		expect(none).toContain("No Zero Wire briefing matches <strong>CVE-2020-0001</strong>");
+		expect(none).toMatch(/<button type="submit" disabled>Open case/);
+	});
+
+	it("opens a case as the Access user, with the briefing URL built from the picked slug", async () => {
 		const zoneId = newZone();
-		expect((await request("/cases/new")).status).toBe(200);
-		const response = await request("/cases/new", { as: "Alice@Example.com", ...form(valid(zoneId)) });
+		const response = await request("/cases/new", { as: "Alice@Example.com", ...form(pick([zoneId])) });
 		expect(response.status).toBe(303);
 		const [call] = await openCalls(zoneId);
 		expect(response.headers.get("Location")).toMatch(/^\/cases\/[0-9a-f-]{36}$/);
@@ -431,38 +472,63 @@ describe("Zero Wire form", () => {
 			trigger: "zero_wire",
 			ref: "zero-wire:CVE-2026-12345",
 			openedBy: "alice@example.com",
-			zeroWire: { cveId: "CVE-2026-12345", briefingUrl: "https://radar.cloudflare.com/zero-wire/cve-2026-12345" },
+			zeroWire: { cveId: "CVE-2026-12345", briefingUrl: "https://radar.cloudflare.com/zero-wire/nginx2root" },
 		});
 		const { start, end } = call!.input.window;
 		expect(Date.parse(end) - Date.parse(start)).toBe(48 * 3_600_000);
 	});
 
-	it("opens one case per zone and returns to the list", async () => {
+	it("opens one case per ticked zone and returns to the list", async () => {
 		const zones = [newZone(), newZone()];
-		const response = await request("/cases/new", form(valid(zones.join("\n"))));
+		const response = await request("/cases/new", form(pick([...zones, zones[0]!])));
 		expect(response.headers.get("Location")).toBe("/cases?q=zero-wire%3ACVE-2026-12345");
 		for (const zoneId of zones) expect(await openCalls(zoneId)).toHaveLength(1);
 	});
 
 	it.each([
-		["a look-alike host", { briefingUrl: "https://radar.cloudflare.com.evil.example/zero-wire/x" }, "The briefing URL must name one Zero Wire briefing"],
-		["userinfo in the URL", { briefingUrl: "https://radar.cloudflare.com@evil.example/zero-wire/x" }, "The briefing URL must name one Zero Wire briefing"],
-		["another Radar page", { briefingUrl: "https://radar.cloudflare.com/traffic" }, "The briefing URL must name one Zero Wire briefing"],
-		["the Zero Wire hub", { briefingUrl: "https://radar.cloudflare.com/zero-wire" }, "The briefing URL must name one Zero Wire briefing"],
-		["a malformed CVE ID", { cveId: "CVE-26-1" }, "The CVE ID must look like"],
-		["a malformed zone", { zones: "zone-one" }, "Not a zone ID"],
+		["no briefing", { briefing: "" }, "Pick a briefing."],
+		["a slug with a path", { briefing: "../zones CVE-2026-12345" }, "That briefing choice is not valid"],
+		["an upper-case slug", { briefing: "Nginx2root CVE-2026-12345" }, "That briefing choice is not valid"],
+		["a malformed CVE ID", { briefing: "nginx2root CVE-26-1" }, "That briefing choice is not valid"],
+		["extra words", { briefing: "nginx2root CVE-2026-12345 x" }, "That briefing choice is not valid"],
+		["no zone", { zone: [] }, "Pick at least one zone."],
+		["a malformed zone", { zone: ["zone-one"] }, "Not a zone ID"],
+		["too many zones", { zone: Array.from({ length: 11 }, newZone) }, "At most 10 zones per submission"],
 		["too long a window", { hours: "500" }, "Look back between 1 and 168 hours"],
-	])("refuses %s and opens nothing", async (_name, override, message) => {
-		const zoneId = newZone();
-		const response = await request("/cases/new", form({ ...valid(zoneId), ...override }));
+	])("refuses %s, opens nothing, and shows the briefings again", async (_name, override, message) => {
+		const before = await openCount();
+		const response = await request("/cases/new", form({ ...pick([newZone()]), q: "nginx", ...override }));
 		expect(response.status).toBe(400);
-		expect(await response.text()).toContain(escapeHtml(message));
-		expect(await openCalls(zoneId)).toEqual([]);
+		const page = await response.text();
+		expect(page).toContain(escapeHtml(message));
+		expect(page).toContain('name="briefing"');
+		// The search is kept.
+		expect(page).toContain('<input type="hidden" name="q" value="nginx">');
+		expect(await openCount()).toBe(before);
+	});
+
+	it("says why the briefings cannot be listed, and offers no submission", async () => {
+		await fake().__zeroWire({
+			briefings: { request: "GET /radar/zero_wire/briefings", sourceVersion: null, collectedAt: "", available: false, reason: "not authorized for this source (10000: Authentication error)", body: null },
+			zones: [{ id: newZone(), name: null }],
+		});
+		const page = await (await request("/cases/new")).text();
+		expect(page).toContain("Could not list the Zero Wire briefings: not authorized for this source (10000: Authentication error)");
+		expect(page).toContain("Account › Radar: Read");
+		expect(page).toMatch(/<button type="submit" disabled>Open case/);
+	});
+
+	it("says when no zone is managed, or the zones cannot be listed", async () => {
+		const page = await (await request("/cases/new")).text();
+		expect(page).toContain("No managed zones. Set <code>SECOPS_MANAGED_ZONES</code>");
+		expect(page).toMatch(/<button type="submit" disabled>Open case/);
+		await fake().__fail("managedZones", "broker unreachable");
+		expect(await (await request("/cases/new")).text()).toContain("Could not list the managed zones: broker unreachable");
 	});
 
 	it("refuses a cross-site submission", async () => {
 		const zoneId = newZone();
-		expect((await request("/cases/new", form(valid(zoneId), { Origin: "https://evil.example" }))).status).toBe(403);
+		expect((await request("/cases/new", form(pick([zoneId]), { Origin: "https://evil.example" }))).status).toBe(403);
 		expect(await openCalls(zoneId)).toEqual([]);
 	});
 });

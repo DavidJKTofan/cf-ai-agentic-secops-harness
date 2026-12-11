@@ -23,7 +23,7 @@ const SECTIONS: Section[] = [
 		title: "Cases",
 		terms: [
 			{ id: "case", term: "Case", body: html`<p>One investigation of one zone over one time window, run by a SecOpsCase Workflow. It collects evidence, asks specialists for claims, and may propose one narrow rule change that a person must approve.</p>` },
-			{ id: "trigger", term: "Trigger", body: html`<p>What opened the case: <strong>alert</strong> (Cloudflare Notifications webhook), <strong>zero_wire</strong> (a Radar Zero Wire briefing pasted by an analyst), <strong>schedule</strong> (weekly review), <strong>threat_events</strong>, or <strong>expiry</strong> (a harness rule reached its expiry and should be disabled).</p>` },
+			{ id: "trigger", term: "Trigger", body: html`<p>What opened the case: <strong>alert</strong> (Cloudflare Notifications webhook), <strong>zero_wire</strong> (a Radar Zero Wire briefing an analyst picks), <strong>schedule</strong> (weekly review), <strong>threat_events</strong>, or <strong>expiry</strong> (a harness rule reached its expiry and should be disabled).</p>` },
 			{ id: "window", term: "Window", body: html`<p>The time range the collectors read. Evidence outside it is not considered, except the traffic baseline, which looks back seven days.</p>` },
 			{ id: "status", term: "Status", body: html`<p><code>open</code> → <code>collecting</code> → <code>analyzing</code> → <code>awaiting_approval</code> → <code>logging</code> → <code>awaiting_next_stage</code> → <code>blocking</code> → <code>closed</code>. Most cases close right after analysis.</p>` },
 			{
@@ -32,7 +32,7 @@ const SECTIONS: Section[] = [
 				body: html`<p>Why the case closed. <strong>report_only</strong>: proposals are disabled (<code>PROPOSALS_ENABLED</code> is not "true"), so the harness only reports. <strong>insufficient_evidence</strong>: no claim survived validation. <strong>no_action</strong>: no allowed template fits. <strong>proposal_invalid</strong>: the rule failed validation or dry run. <strong>not_approved</strong>: rejected or timed out. <strong>logging_only</strong>, <strong>block</strong>, <strong>rollback</strong>: what happened to a deployed rule. <strong>deploy_failed</strong> and <strong>error</strong>: something broke; nothing was changed by that outcome.</p>`,
 			},
 			{ id: "workflow", term: "Workflow instance", body: html`<p>The durable run behind a case, with the case ID as its instance ID. The dashboard shows each step, its retries and its output. ${ext(`${DOCS}/workflows/`, "Workflows docs")}</p>` },
-			{ id: "zero-wire", term: "Zero Wire", body: html`<p>Cloudflare Radar's briefings on newly exploited vulnerabilities: affected technology, CVE, and which WAF managed rules cover it. The harness reads the briefing once from the Zero Wire JSON Feed and treats it as untrusted evidence. ${ext("https://radar.cloudflare.com/zero-wire", "Zero Wire on Radar")}</p>` },
+			{ id: "zero-wire", term: "Zero Wire", body: html`<p>Cloudflare Radar's briefings on newly exploited vulnerabilities: affected technology, CVE, and which WAF managed rules cover it. The harness reads the briefing and its CVE record once from the Radar API and treats them as untrusted evidence. ${ext("https://radar.cloudflare.com/zero-wire", "Zero Wire on Radar")}</p>` },
 			{
 				id: "delete",
 				term: "Deleting a case",
@@ -72,7 +72,12 @@ const SECTIONS: Section[] = [
 			{ id: "ev-rules", term: "ev-rules-custom · ev-rules-ratelimit · ev-rules-managed", body: html`<p>The zone's entry-point rulesets for custom rules, rate limiting rules and managed rules, from the Rulesets API, with the ruleset version the proposal is built on. ${ext(`${DOCS}/ruleset-engine/rulesets-api/`, "Rulesets API docs")}</p>` },
 			{ id: "ev-intel", term: "ev-intel-ip-N · ev-intel-asn-N", body: html`<p>IP and ASN intelligence for the top clients in the security events: owning ASN, network type (ISP, hosting, organization), risk types and PTR record. ${ext(`${DOCS}/security-center/investigate/investigate-threats/`, "Investigate docs")}</p>` },
 			{ id: "ev-threat-events", term: "ev-threat-events", body: html`<p>Cloudforce One threat events dated in the window. They are global context (actors, campaigns), not events against this zone. <code>mayHaveMore</code> means the page limit was reached. ${ext(`${DOCS}/security-center/cloudforce-one/`, "Cloudforce One docs")}</p>` },
-			{ id: "ev-zero-wire", term: "ev-zero-wire", body: html`<p>The Zero Wire briefing as fetched: CVE, affected technology, assessment prompt and the WAF managed rules it names. Untrusted text.</p>` },
+			{ id: "ev-zero-wire", term: "ev-zero-wire", body: html`<p>The Zero Wire briefing as the Radar API returned it: CVEs, affected technology, risk, recommended actions, assessment prompt and the WAF managed rules it names. Untrusted text.</p>` },
+			{
+				id: "ev-cve",
+				term: "ev-cve",
+				body: html`<p>The record of the case's CVE from the Radar API: severity and CVSS score, whether it is in CISA's Known Exploited Vulnerabilities catalog, its EPSS exploitation probability, CISA's SSVC exploitation status, and the affected products and versions. Not checked when Radar has not published the CVE. Untrusted data. ${ext("https://radar.cloudflare.com/zero-wire/cves", "CVEs on Radar")}</p>`,
+			},
 			{
 				id: "ev-zero-wire-rules",
 				term: "ev-zero-wire-rules",

@@ -148,7 +148,7 @@ export function casesList(view: CasesView): { content: SafeHtml; refreshSeconds?
 						? html`<p>No cases match these filters.</p><p><a class="btn" href="/cases">Clear filters</a></p>`
 						: query.before || query.after
 							? html`<p>No more cases.</p><p><a class="btn" href="/cases">Back to the newest</a></p>`
-							: html`<p>No cases yet.</p><p>Cases open from alerts, the weekly schedule, or a Zero Wire briefing.</p><p><a class="btn primary" href="/cases/new">Open a Zero Wire case</a></p>`
+							: html`<p>No cases yet.</p><p>Cases open from alerts, the weekly schedule, or a Zero Wire briefing you pick.</p><p><a class="btn primary" href="/cases/new">Open a Zero Wire case</a></p>`
 				}</div>`
 			: html`<div class="table-wrap"><table class="cases-table stack-table">
 <thead><tr><th scope="col">Case</th><th scope="col">Status</th><th scope="col">Finding</th><th scope="col">Outcome</th><th scope="col">Trigger</th><th scope="col">Zone</th><th scope="col">Opened by</th><th scope="col">Opened</th></tr></thead>

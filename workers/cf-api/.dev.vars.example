@@ -4,7 +4,9 @@
 #
 # Two separate account-owned tokens; README "API tokens" lists what each permission is for.
 # Read token. Zone: Zone WAF Read, Analytics Read, Zone Read. Account: Account Analytics
-# Read, Intel Read, Cloudforce One Read. Scope it to the zones in MANAGED_ZONES. Give it an expiry.
+# Read, Intel Read, Cloudforce One Read, Radar Read (Zero Wire briefings and CVE records,
+# and the briefing list on New Zero Wire case). Scope it to the zones in MANAGED_ZONES.
+# Give it an expiry.
 CF_READ_TOKEN=
 # Write token: Zone WAF Edit (with Read) on the zones in MANAGED_ZONES, nothing else.
 # Used only for dry runs and approved writes. Leave empty until you move BROKER_MODE
