@@ -157,8 +157,9 @@ describe("safe defaults (a fresh clone changes nothing)", () => {
 		expect(configs.gateway.access).toBeUndefined();
 	});
 
-	it("deletes nothing automatically, and lets nobody delete cases from the UI", () => {
-		expect(text(configs.orchestrator, "RETENTION_DAYS")).toBe("");
+	it("keeps closed cases for 180 days, and lets nobody delete cases from the UI", () => {
+		// A zone never changes when a case is deleted; the daily upkeep deletes closed cases 180 days after they closed.
+		expect(text(configs.orchestrator, "RETENTION_DAYS")).toBe("180");
 		// ADMINS is a secret with no default: unset, nobody can delete.
 		expect(configs.gateway.env.ADMINS?.type).toBe("secret");
 	});

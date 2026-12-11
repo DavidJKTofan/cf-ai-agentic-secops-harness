@@ -1,7 +1,7 @@
 // The Cron Triggers. Weekly: one review case per zone in SCHEDULED_ZONES over the last
 // 7 days. Daily: a rollback case for every applied harness rule past its expiry, open
-// cases whose Workflow ended without closing them are closed, and, when
-// SECOPS_RETENTION_DAYS is set, closed cases older than that are deleted.
+// cases whose Workflow ended without closing them are closed, and closed cases older
+// than SECOPS_RETENTION_DAYS (180 by default; 0 turns it off) are deleted.
 import { errorMessage, log, parseZoneList, type OpenCaseInput } from "@secops/shared";
 import { cases } from "../cases-client.ts";
 

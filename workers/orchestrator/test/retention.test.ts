@@ -201,10 +201,12 @@ describe("deleting a case", () => {
 });
 
 describe("the retention purge", () => {
-	it("is off by default", async () => {
-		const old = await seedCase({ closedAt: Date.now() - 400 * DAY_MS });
-		expect(await cases().purgeOldCases()).toEqual({ deleted: [], skipped: 0 });
-		expect((await rowsFor(old.caseId)).cases).toBe(1);
+	it("deletes closed cases 180 days after they closed, by default", async () => {
+		const old = await seedCase({ closedAt: Date.now() - 181 * DAY_MS });
+		const recent = await seedCase({ closedAt: Date.now() - 179 * DAY_MS });
+		expect((await cases().purgeOldCases()).deleted).toContain(old.caseId);
+		expect((await rowsFor(old.caseId)).cases).toBe(0);
+		expect((await rowsFor(recent.caseId)).cases).toBe(1);
 	});
 
 	it("deletes closed cases older than the setting, skips blocked ones, and expires old deletion records", async () => {
@@ -234,7 +236,9 @@ describe("the retention purge", () => {
 	});
 
 	it("reads SECOPS_RETENTION_DAYS strictly", () => {
-		for (const off of [undefined, "", " ", "0"]) expect(parseRetentionDays(off)).toBeNull();
+		for (const unset of [undefined, "", " "]) expect(parseRetentionDays(unset)).toBe(180);
+		expect(parseRetentionDays("0")).toBeNull();
+		expect(parseRetentionDays(" 0 ")).toBeNull();
 		expect(parseRetentionDays("30")).toBe(30);
 		expect(parseRetentionDays(" 3650 ")).toBe(3650);
 		for (const bad of ["-1", "abc", "1.5", "3651", "30d"]) expect(() => parseRetentionDays(bad)).toThrow("RETENTION_DAYS");
