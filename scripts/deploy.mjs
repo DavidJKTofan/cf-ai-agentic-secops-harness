@@ -13,7 +13,7 @@
 //                              this repository. Without it, `cf deploy` stops and asks.
 //
 // Account-specific settings come from SECOPS_* environment variables at build time; see
-// the README. Secrets are never read here. `cf deploy` refuses to create a Worker whose
+// DEPLOYMENT.md. Secrets are never read here. `cf deploy` refuses to create a Worker whose
 // declared secrets have no value, and secrets cannot be set before the Worker exists, so
 // for the first deploy point SECOPS_SECRETS_FILE_CF_API and SECOPS_SECRETS_FILE_GATEWAY at
 // dotenv files outside the repository: `cf deploy --secrets-file` uploads them with the

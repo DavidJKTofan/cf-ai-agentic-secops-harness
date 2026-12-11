@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Context for coding agents working on this repository. Read [ARCHITECTURE.md](ARCHITECTURE.md) for the design and a code tour, and the [README](README.md) for setup, configuration and rollout. When code and docs disagree, the code wins: fix the docs in the same change.
+Context for coding agents working on this repository. Read [ARCHITECTURE.md](ARCHITECTURE.md) for the design and a code tour, the [README](README.md) for an overview, and [DEPLOYMENT.md](DEPLOYMENT.md) for setup, configuration and rollout. When code and docs disagree, the code wins: fix the docs in the same change.
 
 ## What this is
 
@@ -32,7 +32,7 @@ The project uses the [`cf` CLI](https://developers.cloudflare.com/cf/) and a `cl
 - **Models never write rules.** A new kind of change is a template in `propose/templates/`, its parameters in `catalog.ts`, and the keys it needs in the broker's `policy.ts`. Code renders every expression.
 - **One write path.** [`write.ts`](workers/cf-api/src/write.ts) sends every write: POST or PATCH, never PUT or DELETE, only harness rules, only with a valid signed approval for the exact request, after a matching dry run.
 - **`not_checked` is not `no_match`.** A source that could not be read is recorded as `not_checked` with the reason, never dropped.
-- **Defaults fail closed.** A new setting defaults to the safe value, is read from a `SECOPS_*` build variable, appears in the README's Configuration table and is passed through `.github/workflows/deploy.yml` (a test checks both).
+- **Defaults fail closed.** A new setting defaults to the safe value, is read from a `SECOPS_*` build variable, appears in DEPLOYMENT.md's Configuration table and is passed through `.github/workflows/deploy.yml` (a test checks both).
 - **RPC contracts stay compatible.** [`contracts.ts`](packages/shared/src/contracts.ts) crosses service bindings, and the Workers deploy one at a time (broker, orchestrator, gateway). Add optional fields; never rename or remove one in the same deploy.
 - **No secrets in the repository.** Secrets go in with `npx cf workers secrets update`. `.env*` and `.dev.vars` stay untracked; only the `.example` files are committed.
 
@@ -74,7 +74,7 @@ The project uses the [`cf` CLI](https://developers.cloudflare.com/cf/) and a `cl
 
 ## Tests
 
-Tests run offline in workerd through the [Workers Vitest integration](https://developers.cloudflare.com/workers/testing/vitest-integration/), with each Worker's real `cloudflare.config.ts`: the broker against MSW, the orchestrator against a fake broker over its real service binding, the Workflow through `introspectWorkflow`. Add or update a test with every behavior change. The README's Testing table cites tests by name: keep the names in step.
+Tests run offline in workerd through the [Workers Vitest integration](https://developers.cloudflare.com/workers/testing/vitest-integration/), with each Worker's real `cloudflare.config.ts`: the broker against MSW, the orchestrator against a fake broker over its real service binding, the Workflow through `introspectWorkflow`. Add or update a test with every behavior change. ARCHITECTURE.md's table under [How the guarantees are tested](ARCHITECTURE.md#how-the-guarantees-are-tested) cites tests by name: keep the names in step.
 
 ## Troubleshooting
 
@@ -102,4 +102,4 @@ Its JSON API, for scripts and agents, is at `/cdn-cgi/local/explorer/api`. Edits
 
 ## Writing docs
 
-Short, plain sentences. Name the file, setting or evidence ID exactly. Say what the harness does, not what it might do. Keep every Markdown file accurate (README.md, ARCHITECTURE.md and this file): update them in the same change as the code they describe, and check them before you finish.
+Short, plain sentences. Name the file, setting or evidence ID exactly. Say what the harness does, not what it might do. Keep every Markdown file accurate (README.md, DEPLOYMENT.md, ARCHITECTURE.md and this file): update them in the same change as the code they describe, and check them before you finish.

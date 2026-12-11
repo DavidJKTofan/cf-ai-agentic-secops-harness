@@ -2,7 +2,7 @@
 # In production, set each secret with:
 #   npx cf workers secrets update <NAME> --worker secops-cf-api
 #
-# Two separate account-owned tokens; README "API tokens" lists what each permission is for.
+# Two separate account-owned tokens; DEPLOYMENT.md "API tokens" lists what each permission is for.
 # Read token. Zone: Zone WAF Read, Analytics Read, Zone Read. Account: Account Analytics
 # Read, Intel Read, Cloudforce One Read, Radar Read (Zero Wire briefings and CVE records,
 # and the briefing list on New Zero Wire case). Scope it to the zones in MANAGED_ZONES.
