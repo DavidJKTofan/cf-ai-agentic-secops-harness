@@ -390,10 +390,9 @@ Tests run offline with the [Workers Vitest integration](https://developers.cloud
 
 ## Not verified yet
 
-These depend on a real account and were not exercised by the offline tests. The dry run catches most of them before anything changes.
+These depend on a real account and were not exercised by the offline tests. The dry run catches most of them before anything changes. A production case confirmed the JA4 dimensions and the joint groupings behind `ev-security-events-joint`, and a T1 dry run accepted `lower()` with an `in {…}` set in a rate limiting rule.
 
-- The GraphQL dimension names used for JA4 in security events, and the joint groupings (host, path, JA4 and action; host, path, rule and action) behind `ev-security-events-joint`.
-- `lower()` with an `in {…}` set and `starts_with()` in rate limiting rule expressions, and a rate limiting rule promoted from Log to `managed_challenge` keeping its `mitigation_timeout`.
+- `starts_with()` in rate limiting rule expressions (a path ending in `/`), and a rate limiting rule promoted from Log to `managed_challenge` keeping its `mitigation_timeout`.
 - T3's `ev-impact` filters on the managed rule ID, so it counts that rule's matches from your own deployment as well as the harness rule's. The case page says so.
 - Where each Notifications alert type puts the zone in `data`. The gateway reads `zone_tag` or `zone_id` and falls back to `?zone=` on the webhook URL.
 - The zone plan comes from `plan.legacy_id` in `GET /zones/{zone_id}`, which the API marks as deprecated. If it disappears, the plan reads as unknown and no template is skipped; the dry run still refuses Log on other plans.
