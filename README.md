@@ -177,7 +177,7 @@ Open a Zero Wire case from the UI to follow one end to end. The form lists brief
 
 6. Create an [AI Gateway](https://developers.cloudflare.com/ai-gateway/) named `secops` (or set `SECOPS_AI_GATEWAY_ID`) for logging, rate limiting and caching of model calls.
 7. Protect the gateway. Set `SECOPS_GATEWAY_HOSTNAME`, then create an Access application for that hostname, with a policy that allows only your approvers and requires strong MFA. Add a second, more specific application or policy that bypasses Access for `/webhooks/notifications` only. Set `SECOPS_TEAM_DOMAIN` (for example `yourteam.cloudflareaccess.com`) and `SECOPS_ACCESS_AUD` (the application's AUD tag), then deploy again. The gateway verifies the Access token itself, so a missing policy fails closed.
-8. Connect alerts. Create a [Notifications webhook](https://developers.cloudflare.com/notifications/get-started/configure-webhooks/) to `https://<your-hostname>/webhooks/notifications` with your `WEBHOOK_SECRET` as the secret, and subscribe the Security Events Alert or Advanced Security Events Alert to it. If an alert type does not name its zone in the payload, add `?zone=<zone ID>` to the URL. For Threat Events, add `&trigger=threat_events`. Cloudflare's test sends ("Save and Test" on the destination, "Test" on a policy) are answered with 202 and open no case.
+8. Connect alerts. Create a [Notifications webhook](https://developers.cloudflare.com/notifications/get-started/configure-webhooks/) to `https://<your-hostname>/webhooks/notifications` with your `WEBHOOK_SECRET` as the secret, and subscribe the Security Events Alert or Advanced Security Events Alert to it. The gateway reads the zone from the alert's `data` (`zone_tag`, `zone_id`, `zoneTag` or `zoneId`), then from `?zone=<zone ID>` on the URL: add that parameter for an alert type that names its zone elsewhere or not at all. An alert with no zone is answered with 202 and opens no case. For Threat Events, add `&trigger=threat_events`. Cloudflare's test sends ("Save and Test" on the destination, "Test" on a policy) are answered with 202 and open no case.
 
 `.github/workflows/deploy.yml` runs the same deploy by hand from GitHub, in a `production` environment that you can protect with required reviewers. `.github/workflows/ci.yml` type checks, lints, tests and dry-runs every push without credentials. Both workflows pin their actions to commit SHAs, and Dependabot (`.github/dependabot.yml`) proposes updates weekly, a week after each release.
 
@@ -236,6 +236,7 @@ Each template has three names:
 - **Fits:** a rule of the Cloudflare Managed Ruleset that targets the attack (for example a CVE named in a Zero Wire briefing) does not block on your zone: its default action is Log, your deployment runs the whole ruleset (or a tag) in Log, it is not enabled, or the events show it only logging. Code works out what the rule does on the zone from your deployment's ruleset, tag and rule overrides (`onZone` in `ev-zero-wire-rules`).
 - **Rule:** a separate execute rule, owned by the harness, that runs the Cloudflare Managed Ruleset with every rule disabled except that one, with the action Log. It runs exactly where your own deployment runs the ruleset: it copies the expression of your enabled execute rules (joined with `or` when there are several), and runs on all requests only when your own deployment does. Your own deployment is not touched.
 - **Log stage:** requests the managed rule matches are recorded. **Block stage:** the same rule blocks them.
+- **Observed matches:** `ev-impact` counts matches by the managed rule's ID, because that is the ID they carry. The count includes the matches your own deployment logs for the same rule, and the Block or Roll back choice says so.
 - **Refused when:**
   - the ruleset is not the Cloudflare Managed Ruleset. OWASP Core rules only add to an anomaly score, so one of them run alone never acts;
   - the ruleset is not deployed on the zone, or the evidence does not list every rule of the zone's managed rules phase or the expression of your deployment;
@@ -306,7 +307,7 @@ The broker holds two account-owned tokens (**Manage Account → Account API Toke
 |---|---|---|
 | Zone | Zone WAF: Read | `ev-rules-*`: the custom, managed and rate limiting rules (Rulesets API) |
 | Zone | Analytics: Read, or *Zone Observability: Read* where the dashboard lists that instead | `ev-security-events`, `ev-security-events-joint`, `ev-traffic-baseline`, `ev-impact` (GraphQL Analytics) |
-| Zone | Zone: Read | The zone's plan, so templates the plan cannot run are skipped. Without it the plan reads as unknown and the dry run refuses them instead. Also the zone names on **New Zero Wire case**; without it the form lists zone IDs only |
+| Zone | Zone: Read | The zone's plan, so templates the plan cannot run are skipped. The plan is `plan.legacy_id` from `GET /zones/{zone_id}`, a field the API marks deprecated. Without the permission, or without that field, the plan reads as unknown and the dry run refuses them instead. Also the zone names on **New Zero Wire case**; without it the form lists zone IDs only |
 | Account | Account Analytics: Read | GraphQL Analytics |
 | Account | Intel: Read | `ev-intel-ip-*`, `ev-intel-asn-*` |
 | Account | Cloudforce One: Read | `ev-threat-events` |
@@ -387,16 +388,6 @@ Tests run offline with the [Workers Vitest integration](https://developers.cloud
 | Rollback only disables the harness rule, and keeps the rule as it was in `previous_json` | `cf-api/test/apply.test.ts`: "promotes a harness rule to Block, then a rollback disables exactly that rule"; `orchestrator/test/propose.test.ts`: "rolls back by disabling the rule and keeping it as previous_json" |
 | Approval timeouts leave the zone unchanged; promotion timeouts leave the rule in Log | `workflow.test.ts`: "treats an approval timeout as no…", "keeps the rule in Log when nobody promotes it in time" |
 | Approvals without a valid Access identity are rejected; a retried `apply()` never writes twice | `gateway/test/access.test.ts`, `decide.test.ts`: "signs the stored request as the Access user, never as a form field says"; `cf-api/test/apply.test.ts`: "returns the recorded result for a retried apply…" |
-
-## Not verified yet
-
-These depend on a real account and were not exercised by the offline tests. The dry run catches most of them before anything changes. A production case confirmed the JA4 dimensions and the joint groupings behind `ev-security-events-joint`, and a T1 dry run accepted `lower()` with an `in {…}` set in a rate limiting rule.
-
-- `starts_with()` in rate limiting rule expressions (a path ending in `/`), and a rate limiting rule promoted from Log to `managed_challenge` keeping its `mitigation_timeout`.
-- T3's `ev-impact` filters on the managed rule ID, so it counts that rule's matches from your own deployment as well as the harness rule's. The case page says so.
-- Where each Notifications alert type puts the zone in `data`. The gateway reads `zone_tag` or `zone_id` and falls back to `?zone=` on the webhook URL.
-- The zone plan comes from `plan.legacy_id` in `GET /zones/{zone_id}`, which the API marks as deprecated. If it disappears, the plan reads as unknown and no template is skipped; the dry run still refuses Log on other plans.
-- The Deploy button with this three-Worker `cf` project.
 
 ## Operate
 
