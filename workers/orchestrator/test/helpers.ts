@@ -47,6 +47,7 @@ export interface Scenario {
 	baseline?: GroupRow[];
 	/** Overrides the baseline's ungrouped total. null: the aggregate is missing. Default: the sum of every row. */
 	baselineTotal?: number | null;
+	/** What ruleMatches returns, for any rule ID. Default: the rule's own rows of `events`. */
 	matches?: GroupRow[];
 	rulesets?: Partial<Record<RulesetPhase, unknown>>;
 	/** managedRules by ruleset ID, or "unavailable". Default: one generic rule in the Cloudflare Managed Ruleset. */

@@ -57,12 +57,12 @@ const SECTIONS: Section[] = [
 			{
 				id: "ev-security-events",
 				term: "ev-security-events",
-				body: html`<p>Security events in the window from Security Analytics (GraphQL <code>firewallEventsAdaptiveGroups</code>): the true total, and the top values of each dimension on its own (action, source, rule ID, client IP, ASN, country, host, path, JA4). Shares are taken against the total. One request can produce several events. ${ext(`${DOCS}/waf/analytics/security-analytics/`, "Security Analytics docs")}</p>`,
+				body: html`<p>Security events in the window from Security Analytics (GraphQL <code>firewallEventsAdaptiveGroups</code>): the true total, and the top values of each dimension on its own (action, source, rule ID, client IP, ASN, country, host, path, JA4). Each rule ID comes with its source, the product the rule belongs to: <code>firewallManaged</code> for managed rules, <code>firewallCustom</code> for custom rules. Shares are taken against the total. One request can produce several events. ${ext(`${DOCS}/waf/analytics/security-analytics/`, "Security Analytics docs")}</p>`,
 			},
 			{
 				id: "ev-security-events-joint",
 				term: "ev-security-events-joint",
-				body: html`<p>The same security events, as the top combinations of a few dimensions seen together: host, path, JA4 and action (<code>hostPathJa4</code>), and host, path, rule ID and action (<code>hostPathRule</code>). A template's parameters must come from one row of it: separate top lists show that a JA4 and a path were each common, not that the JA4 was seen on that path. A rate limit or custom rule (T1, T2) is dropped when at least half the events for its host and path (and JA4) were let through by the zone's own rules (action <code>skip</code>, <code>bypass</code> or <code>allow</code>): that traffic is the team's allowlist, not an attack.</p>`,
+				body: html`<p>The same security events, as the top combinations of a few dimensions seen together: host, path, JA4 and action (<code>hostPathJa4</code>), and host, path, rule ID, its source and action (<code>hostPathRule</code>). A template's parameters must come from one row of it: separate top lists show that a JA4 and a path were each common, not that the JA4 was seen on that path. A rate limit or custom rule (T1, T2) is dropped when at least half the events for its host and path (and JA4) were let through by the zone's own rules (action <code>skip</code>, <code>bypass</code> or <code>allow</code>): that traffic is the team's allowlist, not an attack. A managed rule change (T3, T4) is dropped when the events show its rule with a source other than <code>firewallManaged</code>.</p>`,
 			},
 			{
 				id: "ev-traffic-baseline",

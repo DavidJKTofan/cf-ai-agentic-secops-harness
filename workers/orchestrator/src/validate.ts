@@ -128,6 +128,41 @@ export function allowlistedReason(template: TemplateId, parameters: Record<strin
 	);
 }
 
+/**
+ * The source (the Cloudflare product) of a managed rule's security events. Any other source
+ * is another product's rule: firewallCustom is a custom rule, ratelimit a rate limiting rule.
+ */
+export const MANAGED_RULE_SOURCE = "firewallManaged";
+/** Templates that change what one managed rule does. */
+const MANAGED_RULE_TEMPLATES: readonly TemplateId[] = ["T3_managed_rule_override", "T4_false_positive_exception"];
+
+/**
+ * The sources the evidence shows for one rule ID: rows that name the rule (`ruleId`, or
+ * `value` in topRuleIds) and a source. Empty when no row does, which says nothing.
+ */
+export function ruleSources(items: readonly ManifestEntry[], ruleId: string): string[] {
+	const sources = new Set<string>();
+	for (const item of items) {
+		for (const rows of rowArrays(item.summary)) {
+			for (const r of rows) if ((r.ruleId === ruleId || r.value === ruleId) && typeof r.source === "string") sources.add(r.source);
+		}
+	}
+	return [...sources];
+}
+
+/**
+ * Why a T3 or T4 must not be proposed because its rule is not a managed rule, or null.
+ * Account-level custom rules are in none of the zone's rule lists, so the source of their
+ * events is what tells them from managed rules. Reads every item, cited or not.
+ */
+export function notManagedReason(template: TemplateId, parameters: Record<string, string>, items: readonly ManifestEntry[]): string | null {
+	if (!MANAGED_RULE_TEMPLATES.includes(template)) return null;
+	const ruleId = parameters.ruleId ?? "";
+	const sources = ruleSources(items, ruleId);
+	if (sources.length === 0 || sources.includes(MANAGED_RULE_SOURCE)) return null;
+	return `${template} changes a managed rule, but the security events show rule ${ruleId} with source ${sources.join(", ")}, not ${MANAGED_RULE_SOURCE}`;
+}
+
 function checkClaim(candidate: unknown, byId: Map<string, ManifestEntry>): { claim: Claim } | { reason: string } {
 	const parsed = ClaimSchema.safeParse(candidate);
 	if (!parsed.success) return { reason: "malformed claim" };
@@ -215,6 +250,8 @@ export function validateOutput(input: ValidateInput): ValidatedAnalysis {
 			return reject(`parameters ${together.join(", ")} do not occur together in one row of the cited evidence`);
 		}
 	}
+	const notManaged = notManagedReason(template, parameters, input.items);
+	if (notManaged) return reject(notManaged);
 	const allowlisted = allowlistedReason(template, parameters, input.items);
 	if (allowlisted) return reject(allowlisted);
 	return { ...analysis, recommendedTemplate: template, parameters };

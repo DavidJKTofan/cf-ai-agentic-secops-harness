@@ -1,8 +1,10 @@
 // Mitigated and logged security events in the case window: the true total, and the top
 // values of each dimension (action, rule, client, ASN, JA4, host and path) on its own.
-// A second item holds the top combinations (host, path, JA4 and action; host, path, rule
-// and action): template parameters must occur together in one of its rows, and the action
-// shows whether the zone's own rules skip that traffic.
+// Each rule ID comes with its source, the product the rule belongs to, so a custom rule is
+// not taken for a managed rule. A second item holds the top combinations (host, path, JA4
+// and action; host, path, rule, source and action): template parameters must occur
+// together in one of its rows, and the action shows whether the zone's own rules skip that
+// traffic.
 import type { SecurityEventDimension, SecurityEventsBody } from "@secops/shared";
 import { asGroupRows, fromRead, isWindowComplete, topBy, type Collector, type GroupRow } from "./common.ts";
 
@@ -17,20 +19,35 @@ const JOINT_NAMES: Record<string, string> = {
 	clientRequestPath: "path",
 	ja4: "ja4",
 	ruleId: "ruleId",
+	source: "source",
 	action: "action",
 };
 
-/** Joint rows with every dimension present, renamed, with their share of the total. */
+const isEmpty = (v: unknown) => v === null || v === undefined || v === "";
+
+/**
+ * Joint rows with every dimension present, renamed, with their share of the total. Only the
+ * rule's source may be missing: it describes the rule, and the row still holds without it.
+ */
 function jointRows(rows: GroupRow[], total: number): Array<Record<string, string | number>> {
 	return rows
-		.filter((r) => Object.values(r.dimensions).every((v) => v !== null && v !== undefined && v !== ""))
+		.filter((r) => Object.entries(r.dimensions).every(([d, v]) => d === "source" || !isEmpty(v)))
 		.sort((a, b) => b.count - a.count)
 		.slice(0, TOP_N)
 		.map((r) => ({
-			...Object.fromEntries(Object.entries(r.dimensions).map(([d, v]) => [JOINT_NAMES[d] ?? d, String(v)])),
+			...Object.fromEntries(Object.entries(r.dimensions).filter(([, v]) => !isEmpty(v)).map(([d, v]) => [JOINT_NAMES[d] ?? d, String(v)])),
 			count: r.count,
 			share: total ? Math.round((r.count / total) * 1000) / 1000 : 0,
 		}));
+}
+
+/** The top rule IDs, each with its source. Left out when the rows give none, or more than one. */
+function topRuleIds(rows: GroupRow[], n: number, total: number) {
+	return topBy(rows, "ruleId", n, total).map(({ value, ...rest }) => {
+		const sources = new Set(rows.filter((r) => String(r.dimensions.ruleId) === value).map((r) => r.dimensions.source));
+		const [source] = sources;
+		return { value, ...(sources.size === 1 && !isEmpty(source) ? { source: String(source) } : {}), ...rest };
+	});
 }
 
 export const securityEvents: Collector = {
@@ -56,7 +73,7 @@ export const securityEvents: Collector = {
 						topJa4: top("ja4"),
 						topClientIps: top("clientIP"),
 						topAsns: top("clientAsn"),
-						topRuleIds: top("ruleId"),
+						topRuleIds: topRuleIds(asGroupRows(body.top?.ruleId), 5, total),
 						topHosts: top("clientRequestHTTPHost", 3),
 						topCountries: top("clientCountryName", 3),
 						topSources: top("source", 5),

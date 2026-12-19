@@ -4,6 +4,7 @@ import type { CaseParams, EvidenceFact } from "@secops/shared";
 import { caseContext, LESSONS, specialistItems } from "../src/analyze/index.ts";
 import { buildMessages, callModel, MAX_COMPLETION_TOKENS, ModelOutputTruncatedError, responseFormat, safeJson, specialistSchema, type ModelInput } from "../src/analyze/model.ts";
 import { SPECIALIST_JSON_SCHEMA } from "../src/analyze/schema.ts";
+import { configuration } from "../src/analyze/specialists/configuration.ts";
 import { exposure } from "../src/analyze/specialists/exposure.ts";
 import { SPECIALISTS } from "../src/analyze/specialists/index.ts";
 import { intelligence } from "../src/analyze/specialists/intelligence.ts";
@@ -135,6 +136,21 @@ describe("buildMessages", () => {
 		// Its source, zero_wire, is read by the exposure specialist alone.
 		const item = { ...cve, caseId: "c1", packageVersion: 1, request: "GET /radar/cves/CVE-2026-0001", sourceVersion: null, collectedAt: "", r2Key: "k", sha256: "s" };
 		expect(SPECIALISTS.filter((s) => specialistItems([item], s).length > 0).map((s) => s.name)).toEqual(["exposure"]);
+	});
+
+	it("sends each rule ID with its source, and tells the configuration specialist which source is a managed rule", () => {
+		const events: EvidenceFact = {
+			id: "ev-security-events",
+			source: "security_analytics",
+			status: "match",
+			summary: { topRuleIds: [{ value: "a".repeat(32), source: "firewallCustom", count: 9419, share: 0.232 }] },
+		};
+		const [system, user] = buildMessages(configuration, input([events]));
+		expect(user!.content).toContain(`"value": "${"a".repeat(32)}",\n     "source": "firewallCustom"`);
+		expect(system!.content).toContain("Only a rule with source firewallManaged can be a managed rule");
+		// The same events go to every specialist that reads Security Analytics.
+		const item = { ...events, caseId: "c1", packageVersion: 1, request: "POST /graphql", sourceVersion: null, collectedAt: "", r2Key: "k", sha256: "s" };
+		expect(SPECIALISTS.filter((s) => specialistItems([item], s).length > 0).map((s) => s.name)).toEqual(["traffic", "configuration", "exposure"]);
 	});
 
 	it("puts the output schema in the prompt, since reasoning models never see response_format while they think", () => {
