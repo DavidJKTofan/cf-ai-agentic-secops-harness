@@ -37,8 +37,8 @@ const MAX_OUTPUT_CHARS = 32 * 1024;
  * Output budget, sent as `max_completion_tokens` (`max_tokens` is deprecated on the
  * OpenAI-compatible models). Reasoning models (DeepSeek V4.1, GLM 5.3) spend their
  * reasoning from this budget before the answer. At its default effort ("high") DeepSeek
- * V4.1 Flash can spend all of it on a question the evidence cannot settle, such as which
- * ruleset an account-level rule ID belongs to; at "low" it rarely does (DEPLOYMENT.md).
+ * V4.1 Flash can spend all of it on a question the evidence leaves open; at "low" it
+ * rarely does (DEPLOYMENT.md).
  * Do not raise it past 24,000: Llama 3.3, the default model, refuses a larger value.
  */
 export const MAX_COMPLETION_TOKENS = 16_384;
