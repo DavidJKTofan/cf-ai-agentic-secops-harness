@@ -8,7 +8,7 @@ review like any other prompt change.
 - A spike of 404s from one JA4 fingerprint across many paths is usually scanning. It is
   not proof of an exploit attempt unless the paths match a known vulnerable route.
 - Monitoring services and uptime checkers often have low bot scores but are verified bots.
-  Check `verified_bot` before treating them as automation to block.
+  Check `verifiedBots` in ev-client-bots before treating them as automation to block.
 - Matches of a managed rule on a single API path with a JSON body are a common false
   positive. Look at the rule ID and path together before calling it an attack.
 - Zero matches in a window that has not finished yet says nothing. Only a complete window

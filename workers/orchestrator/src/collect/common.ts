@@ -111,6 +111,34 @@ export function topBy(rows: GroupRow[], dimension: string, n = 5, total?: number
 		});
 }
 
+/** Short names for joint rows, which are what specialists copy parameters from. */
+const JOINT_NAMES: Record<string, string> = {
+	clientRequestHTTPHost: "host",
+	clientRequestPath: "path",
+};
+
+/** A dimension the API left out, or returned as an empty string. */
+export const empty = (v: unknown) => v === null || v === undefined || v === "";
+
+/**
+ * The top `n` joint rows, renamed, with their share of `total`. A row missing a dimension is
+ * dropped, unless that dimension is `optional`: then the row stays, without it.
+ */
+export function jointRows(rows: GroupRow[], n: number, total: number, optional: readonly string[] = []): Array<Record<string, string | number>> {
+	return rows
+		.filter((r) => Object.entries(r.dimensions).every(([d, v]) => !empty(v) || optional.includes(d)))
+		.sort((a, b) => b.count - a.count)
+		.slice(0, n)
+		.map((r) => ({
+			...Object.fromEntries(Object.entries(r.dimensions).filter(([, v]) => !empty(v)).map(([d, v]) => [JOINT_NAMES[d] ?? d, String(v)])),
+			count: r.count,
+			share: share(r.count, total),
+		}));
+}
+
+/** A part of a whole, to three decimals; 0 when the whole is 0. */
+export const share = (part: number, whole: number) => (whole > 0 ? Math.round((part / whole) * 1000) / 1000 : 0);
+
 export const sum = (rows: GroupRow[]) => rows.reduce((total, r) => total + r.count, 0);
 
 /** One rule's matches (broker.ruleMatches rows), summarized: total and top values per dimension. */

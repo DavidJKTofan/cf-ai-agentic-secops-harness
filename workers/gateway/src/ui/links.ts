@@ -102,6 +102,12 @@ export function sourceLinks(ctx: LinkContext, source: EvidenceSource): SourceLin
 				],
 				docs: [{ label: "WAF managed rules docs", href: `${DOCS}/waf/managed-rules/` }],
 			};
+		case "case_history":
+			return { label: "Earlier cases in this harness", dash: [], docs: [] };
+		default:
+			// The Workers deploy one at a time, so the orchestrator may store a source this
+			// version does not know yet: show its name instead of failing the page.
+			return { label: String(source), dash: [], docs: [] };
 	}
 }
 

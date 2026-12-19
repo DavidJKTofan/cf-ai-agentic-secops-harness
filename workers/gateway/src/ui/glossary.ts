@@ -24,7 +24,7 @@ const SECTIONS: Section[] = [
 		terms: [
 			{ id: "case", term: "Case", body: html`<p>One investigation of one zone over one time window, run by a SecOpsCase Workflow. It collects evidence, asks specialists for claims, and may propose one narrow rule change that a person must approve.</p>` },
 			{ id: "trigger", term: "Trigger", body: html`<p>What opened the case: <strong>alert</strong> (Cloudflare Notifications webhook), <strong>zero_wire</strong> (a Radar Zero Wire briefing an analyst picks), <strong>schedule</strong> (weekly review), <strong>threat_events</strong>, or <strong>expiry</strong> (a harness rule reached its expiry and should be disabled).</p>` },
-			{ id: "window", term: "Window", body: html`<p>The time range the collectors read. Evidence outside it is not considered, except the traffic baseline, which looks back seven days.</p>` },
+			{ id: "window", term: "Window", body: html`<p>The time range the collectors read. Evidence outside it is not considered, except the traffic baseline, which covers the seven days before the window, and earlier cases.</p>` },
 			{ id: "status", term: "Status", body: html`<p><code>open</code> → <code>collecting</code> → <code>analyzing</code> → <code>awaiting_approval</code> → <code>logging</code> → <code>awaiting_next_stage</code> → <code>blocking</code> → <code>closed</code>. Most cases close right after analysis.</p>` },
 			{
 				id: "outcome",
@@ -67,7 +67,22 @@ const SECTIONS: Section[] = [
 			{
 				id: "ev-traffic-baseline",
 				term: "ev-traffic-baseline",
-				body: html`<p>Seven days of end-user (eyeball) HTTP requests ending with the case window, from GraphQL <code>httpRequestsAdaptiveGroups</code>: the true total of requests, requests by status class (2xx, 4xx, 5xx) and the top paths with their 4xx and 5xx ratios. It shows what normal looks like and which paths fail. Status classes and paths come from the top 100 path-and-status groups; their shares are taken against the total, and the requests in those groups are reported apart, never as the total. It counts requests, not security events. ${ext(`${DOCS}/analytics/graphql-api/`, "GraphQL Analytics docs")}</p>`,
+				body: html`<p>End-user (eyeball) HTTP requests of the seven days before the case window, from GraphQL <code>httpRequestsAdaptiveGroups</code>: the true total of requests, requests by status class (2xx, 4xx, 5xx) and the top paths with their 4xx and 5xx ratios. It shows what normal looks like and which paths fail. Status classes and paths come from the top 100 path-and-status groups; their shares are taken against the total, and the requests in those groups are reported apart, never as the total. <code>windowVsBaseline</code> compares the case window with it, worked out by code: requests per hour in each, for all traffic and for the window's top paths, and <code>timesBaseline</code>, one divided by the other. A path outside the baseline's top groups has an unknown normal rate (<code>null</code>), not zero. It counts requests, not security events. ${ext(`${DOCS}/analytics/graphql-api/`, "GraphQL Analytics docs")}</p>`,
+			},
+			{
+				id: "ev-client-bots",
+				term: "ev-client-bots",
+				body: html`<p>Which security events came from verified bots (<code>verifiedBots</code>, with their category, such as search engines or monitoring) and which from likely automated clients that are not verified (<code>lowScore</code>: bot score 1 to 29), by host, path and action. Verified bots are not an attack. Needs Bot Management. ${ext(`${DOCS}/bots/concepts/bot-score/`, "Bot score docs")}</p>`,
+			},
+			{
+				id: "ev-waf-attack-score",
+				term: "ev-waf-attack-score",
+				body: html`<p>The security events whose request WAF attack score classifies as an attack (score 1 to 20), by host, path and action. A custom rule (T2) on this signal, or on the bot score, is only proposed for a host and path that these items show it on. Needs a Business plan or higher. ${ext(`${DOCS}/waf/detections/attack-score/`, "WAF attack score docs")}</p>`,
+			},
+			{
+				id: "ev-case-history",
+				term: "ev-case-history",
+				body: html`<p>Up to 20 closed cases on the same zone from the last 90 days: the outcome, the rule change proposed, whether a person approved or rejected it, and what the rule matched in Log. Context only: a claim cannot rest on it alone, and no template parameter is taken from it. It never holds an earlier classification or claim, a note, or who decided.</p>`,
 			},
 			{ id: "ev-rules", term: "ev-rules-custom · ev-rules-ratelimit · ev-rules-managed", body: html`<p>The zone's entry-point rulesets for custom rules, rate limiting rules and managed rules, from the Rulesets API, with the ruleset version the proposal is built on. ${ext(`${DOCS}/ruleset-engine/rulesets-api/`, "Rulesets API docs")}</p>` },
 			{ id: "ev-intel", term: "ev-intel-ip-N · ev-intel-asn-N", body: html`<p>IP and ASN intelligence for the top clients in the security events: owning ASN, network type (ISP, hosting, organization), risk types and PTR record. ${ext(`${DOCS}/security-center/investigate/investigate-threats/`, "Investigate docs")}</p>` },
@@ -95,7 +110,7 @@ const SECTIONS: Section[] = [
 		id: "analysis",
 		title: "Analysis",
 		terms: [
-			{ id: "specialist", term: "Specialist", body: html`<p>One model call with a narrow brief that reads only its own evidence sources: <strong>traffic</strong> (security events, baseline), <strong>configuration</strong> (rules, events), <strong>intelligence</strong> (intel, threat events) and <strong>exposure</strong> (Zero Wire cases only). The model gets no tools and never sees who opened the case.</p>` },
+			{ id: "specialist", term: "Specialist", body: html`<p>One model call with a narrow brief that reads only its own evidence sources: <strong>traffic</strong> (security events, client signals, baseline), <strong>configuration</strong> (rules, events, client signals), <strong>intelligence</strong> (intel, threat events) and <strong>exposure</strong> (Zero Wire cases only). All but intelligence also read earlier cases. The model gets no tools and never sees who opened the case.</p>` },
 			{ id: "claim", term: "Claim", body: html`<p>A statement a specialist makes, citing evidence IDs. Code validates every claim: a "present" claim must cite a <em>match</em> item, an "absent" claim only <em>absence_supported</em> items, and every parameter must be copied exactly from cited evidence, and parameters that belong together (host, path and JA4, say) from one row of it. Claims that fail are dropped, with the reason shown.</p>` },
 			{ id: "classification", term: "Classification", body: html`<p>The finding's label, chosen by code from the specialists' validated outputs, attacks first: exploit_attempt, credential_attack, api_abuse, automated_scanning, false_positive, benign_automation, insufficient_evidence.</p>` },
 			{ id: "insufficient-evidence", term: "insufficient_evidence", body: html`<p>As a classification: the evidence did not support any attack pattern. As an outcome: no claim survived validation. Neither means the zone is safe.</p>` },

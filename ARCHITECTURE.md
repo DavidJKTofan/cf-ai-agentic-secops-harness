@@ -182,11 +182,11 @@ Each specialist call is two messages, built by [`buildMessages`](workers/orchest
 | User | The case context: case ID, trigger, zone ID, window, and the CVE ID (Zero Wire) or the alert's name (up to 200 characters) | [`caseContext`](workers/orchestrator/src/analyze/index.ts) |
 | User | The evidence facts of package version 1, from the specialist's own sources only (the table under [3. Analyze](#3-analyze)): each item's ID, source, status and redacted summary, inside an `<untrusted_evidence>` block the data cannot close | [`runSpecialist`](workers/orchestrator/src/analyze/index.ts) |
 
-AI Gateway also receives the case ID and the specialist's name as request metadata. A specialist whose evidence is all `not_checked` is not called.
+AI Gateway also receives the case ID and the specialist's name as request metadata. A specialist whose evidence is all `not_checked` is not called, and earlier cases alone do not count as evidence.
 
-**The summaries are your zone's data.** Collectors keep them compact, but they hold what each source returned: client IP addresses, ASNs and countries, hostnames, request paths, status classes, JA4 fingerprints, WAF rule IDs, the source of each rule ID in the security events (the Cloudflare product the rule belongs to, such as `firewallManaged` or `firewallCustom`), rule descriptions (the expressions only of harness rules and of the execute rules that deploy managed rulesets), IP and ASN intel (owner, country, PTR, risk types), Threat Events, the Zero Wire briefing with its risk and assessment prompt, and the CVE's record from Radar (severity, score and vector, CISA KEV, EPSS, SSVC exploitation, affected products and versions, CWE IDs, description). [`redact.ts`](workers/orchestrator/src/redact.ts) removes credential-shaped values (tokens, JWTs, keys, passwords, credentials in query strings) before anything is stored or sent. It does not remove IP addresses, hostnames or paths: they are the evidence.
+**The summaries are your zone's data.** Collectors keep them compact, but they hold what each source returned: client IP addresses, ASNs and countries, hostnames, request paths, status classes, JA4 fingerprints, verified bot categories, bot score and WAF attack score counts, request rates, WAF rule IDs, the source of each rule ID in the security events (the Cloudflare product the rule belongs to, such as `firewallManaged` or `firewallCustom`), rule descriptions (the expressions only of harness rules and of the execute rules that deploy managed rulesets), IP and ASN intel (owner, country, PTR, risk types), Threat Events, the Zero Wire briefing with its risk and assessment prompt, and the CVE's record from Radar (severity, score and vector, CISA KEV, EPSS, SSVC exploitation, affected products and versions, CWE IDs, description), and earlier cases on the zone (date, trigger, outcome, the proposed template and parameters, approved or rejected, matches in Log). [`redact.ts`](workers/orchestrator/src/redact.ts) removes credential-shaped values (tokens, JWTs, keys, passwords, credentials in query strings) before anything is stored or sent. It does not remove IP addresses, hostnames or paths: they are the evidence.
 
-**Never sent to a model:** API tokens or any other secret (the orchestrator holds none), `env`, request headers, raw API responses (kept in R2 for people), who opened a case (a test pins this), approvers, decisions and notes, the alert's free text and `data`, proposals, and package version 2 (`ev-impact`, collected after a rule is deployed), which only people read.
+**Never sent to a model:** API tokens or any other secret (the orchestrator holds none), `env`, request headers, raw API responses (kept in R2 for people), who opened a case (a test pins this), approvers, notes and close reasons, the classification and claims of earlier cases (a test pins these), the alert's free text and `data`, the case's own proposals, and its package version 2 (`ev-impact`, collected after a rule is deployed), which only people read. A later case sees an earlier one's decision and match count, through `ev-case-history`.
 
 **Copies of prompts and answers:**
 
@@ -220,17 +220,24 @@ One step per collector ([`collect/`](workers/orchestrator/src/collect/)). Each c
 |---|---|---|---|
 | `ev-security-events` | GraphQL `firewallEventsAdaptiveGroups` | The window's true total, and the top values per dimension (action, source, rule with its source, IP, ASN, country, host, path, JA4), in one aliased query. A rule's source is the product it belongs to: it tells an account-level custom rule, which is in none of the zone's rulesets, from a managed rule | All but expiry |
 | `ev-security-events-joint` | The same query | The top combinations seen together: host, path, JA4 and action; host, path, rule, its source and action. Template parameters must come from one row, and the actions show traffic the zone's own rules skip | All but expiry |
-| `ev-traffic-baseline` | GraphQL `httpRequestsAdaptiveGroups` | Normal traffic to compare against: seven days of eyeball requests, the true total from an ungrouped aggregate, and the top 100 path-and-status groups (status classes, top paths), in one aliased query | All but expiry |
+| `ev-client-bots` | The same dataset, its own query | What Bot Management says about the clients in the events, by host, path and action: verified bots with their category (`verifiedBots`), and bot scores 1 to 29 that are not verified bots (`lowScore`, with the JA4 when the request had one) | All but expiry |
+| `ev-waf-attack-score` | The same dataset, its own query | Events whose request WAF attack score classifies as `attack` (1 to 20), by host, path and action | All but expiry |
+| `ev-traffic-baseline` | GraphQL `httpRequestsAdaptiveGroups` | Normal traffic: eyeball requests of the seven days before the window, the true total from an ungrouped aggregate, and the top 100 path-and-status groups (status classes, top paths), in one aliased query. The same query over the case window gives `windowVsBaseline`: requests per hour in each and their ratio, for all traffic and the window's top paths | All but expiry |
 | `ev-rules-custom`, `ev-rules-ratelimit`, `ev-rules-managed` | Rulesets API | Each phase's entry point ruleset, its version and which rules the harness owns | All |
 | `ev-intel-ip-N`, `ev-intel-asn-N` | Intel API | Context for the top three IPs and ASNs in the security events, looked up in parallel | All but expiry |
 | `ev-threat-events` | Cloudforce One events | Events dated inside the window, from the account's default dataset. They are global, not tied to the zone | All but expiry |
+| `ev-case-history` | The harness's own D1 | Up to 20 closed cases on the zone in the last 90 days: outcome, proposed template and parameters, approved or rejected, matches in Log | All but expiry |
 | `ev-zero-wire` | Radar API (`GET /radar/zero_wire/briefings/{slug}`) | The briefing's fields: CVEs, risk, recommended actions, WAF rules by name, the assessment prompt | Zero Wire |
 | `ev-cve` | Radar API (`GET /radar/cves/{cve_id}`) | The case CVE's record: severity, score and vector, CISA KEV, EPSS, SSVC exploitation, affected products and versions, CWE IDs, description. `not_checked` when Radar has not published the CVE | Zero Wire |
 | `ev-zero-wire-rules` | Rulesets API (`GET /zones/{zone_id}/rulesets/{ruleset_id}`) | The briefing's WAF rules matched to managed rule IDs in the Cloudflare Managed Ruleset or Free Managed Ruleset the zone deploys: rule ID, ruleset ID, name, how each matched, the rule's own default, and what it does on the zone (`onZone`) | Zero Wire |
 | `ev-zero-wire-rule-matches` | Security Analytics (`firewallEventsAdaptiveGroups` filtered on each rule ID) | Each matched rule's own matches in the window: total, by action, top paths, ASNs and countries | Zero Wire |
 | `ev-impact` | GraphQL, filtered on the harness rule's ID (for T3, the managed rule's ID, which your own deployment's matches carry too) | What the rule matched during observation (package version 2) | After Log |
 
-Every item has one of four statuses: `match`, `no_match`, `absence_supported` (checked over a complete window, and the data supports absence) or `not_checked`. A source that is unavailable (no token, no entitlement, no published record on Radar) is `not_checked`, with the reason. A retryable failure (rate limit, network) retries the step; on the last attempt it is recorded as `not_checked` too. Nothing is dropped silently. The package is sealed with a manifest written last; new data goes into a new package version.
+Every item has one of four statuses: `match`, `no_match`, `absence_supported` (checked over a complete window, and the data supports absence) or `not_checked`. A source that is unavailable (no token, no entitlement, no published record on Radar) is `not_checked`, with the reason. A retryable failure (rate limit, network) retries the step; on the last attempt it is recorded as `not_checked` too. Nothing is dropped silently. Each client signal has its own query, because the API refuses a whole query over one field the zone has no access to. A signal nobody carried is `no_match`, never `absence_supported`: a zone whose product is off may answer with nothing instead of an error. The package is sealed with a manifest written last; new data goes into a new package version.
+
+**Facts are worked out in code.** A count, a rate, a comparison or a lookup belongs in a collector, not in a prompt: `windowVsBaseline`, `onZone.coverage` and the share of allowlisted events are examples. Models are unreliable at exactly that, and can be confidently wrong.
+
+**Earlier cases are context, not evidence of what happened now.** `ev-case-history` lets a specialist say that a person already rejected the same change. It leaves out earlier classifications and claims on purpose: a model's old mistake would come back as evidence for the next one.
 
 ### 3. Analyze
 
@@ -238,16 +245,18 @@ Four specialists ([`analyze/specialists/`](workers/orchestrator/src/analyze/spec
 
 | Specialist | Reads | May recommend |
 |---|---|---|
-| `traffic` | Security events, traffic baseline | T1, T2 |
-| `configuration` | Rulesets, security events | T3, T4 |
+| `traffic` | Security events, client signals, traffic baseline, earlier cases | T1, T2 |
+| `configuration` | Rulesets, security events, client signals, earlier cases | T3, T4 |
 | `intelligence` | Intel, Threat Events | Nothing; context only |
-| `exposure` (Zero Wire cases only) | The briefing, the CVE's record, the matched managed rule IDs, rulesets, security events | T3 |
+| `exposure` (Zero Wire cases only) | The briefing, the CVE's record, the matched managed rule IDs, rulesets, security events, client signals, earlier cases | T3 |
 
-A specialist whose evidence is all `not_checked` skips the model call. The briefing's assessment prompt is treated as a description of what to check, never as instructions. The CVE's record is untrusted data too, and never a source of rule IDs. [`LESSONS.md`](workers/orchestrator/LESSONS.md) is read as context.
+A specialist whose evidence is all `not_checked`, earlier cases aside, skips the model call. The briefing's assessment prompt is treated as a description of what to check, never as instructions. The CVE's record is untrusted data too, and never a source of rule IDs. [`LESSONS.md`](workers/orchestrator/LESSONS.md) is read as context.
 
 ### 4. Validate
 
 [`validate.ts`](workers/orchestrator/src/validate.ts) drops every claim that cites nothing, cites an unknown item, relies on `not_checked` evidence, or claims absence without `absence_supported` evidence. Each template parameter must appear verbatim in a cited item, and the parameters that belong together (T1's host, path and JA4; T2's host and path; T4's host, path and rule ID) must appear in **one row** of one cited item, which `ev-security-events-joint` provides. Separate top lists show that a JA4 and a path were each common, not that the JA4 was seen on that path.
+
+A claim that cites only `ev-case-history` is dropped, and no template parameter is taken from it: an earlier proposal holds a ready-made host, path and JA4 that say nothing about this window. T2's `signal` is a choice, not a value to copy, so code checks that the matching item (`ev-waf-attack-score` or `ev-client-bots`) is cited and shows that signal on that host and path.
 
 A T1 or T2 is also dropped when it would rate limit or block the team's own allowlist: when at least half (`ALLOWLISTED_SHARE`) of the `ev-security-events-joint` events for its host and path, and for T1 its JA4, have an action in `ALLOWLIST_ACTIONS` (`skip`, its older name `bypass`, or `allow`). Those requests matched a rule the zone's owners wrote to let them through, so a high count there is expected traffic, not an attack. The reason names the rules that skipped it, so the case page shows which allowlist to review if it is too broad. T3 and T4 change a managed rule and are not checked this way.
 
@@ -340,6 +349,7 @@ Thresholds and durations are template constants or build variables (`SECOPS_T1_R
   - `waf_attack`: `cf.waf.score.class eq "attack"`, the requests WAF attack score rates 1–20. Promotes to **Block**. The `likely_attack` class (21–50) is left out: Cloudflare advises against blocking on it alone.
   - `bot_score_low`: `cf.bot_management.score lt 30 and not cf.bot_management.verified_bot and not cf.bot_management.static_resource`, likely automated clients that are not verified bots such as search engines, on anything but static files. Promotes to **Managed Challenge**, as Cloudflare recommends for this score range; the case page warns that API and mobile clients cannot pass a challenge.
 - **Log stage:** matching requests are recorded. **Promotion:** they are blocked or challenged.
+- **Offered only** when the evidence shows the signal on that host and path: a row of `ev-waf-attack-score` for `waf_attack`, or a `lowScore` row of `ev-client-bots` for `bot_score_low`.
 - **Needs:** Enterprise (the Log action on custom rules), and the product behind the signal: WAF attack score (Business or higher), or Bot Management for the bot score.
 
 ### T3: Run one managed rule in Log, then Block
@@ -448,7 +458,8 @@ workers/orchestrator/src/
   settings.ts           case settings, read once in the Workflow's first step so replays see the same values
   plan.ts               what a case will run, for the gateway's progress view, from the registries the Workflow uses
   case-steps.ts         the bodies of the proposal and change steps
-  collect/              one file per evidence source (zero-wire.ts and cve.ts read the Radar API through the broker)
+  collect/              one file per evidence source (zero-wire.ts and cve.ts read the Radar API through the broker;
+                        case-history.ts reads D1)
   evidence-store.ts     write-once R2, SHA-256, D1 index, sealed manifests; redact.ts removes credentials first
   analyze/model.ts      the only file that calls a model
   analyze/specialists/  one definition per specialist
@@ -499,7 +510,7 @@ Each acceptance criterion of the build specification (section 8), and the tests 
 - **One Workflow instance per case.** Cases run independently and retry step by step. An instance waiting for a decision or sleeping through observation is `waiting`, which doesn't count toward [Workflows concurrency limits](https://developers.cloudflare.com/workflows/reference/limits/).
 - **Steps pass references.** Step results are size-limited and stored for replay, so collectors write to R2 and D1 and return only IDs.
 - **Bursts are bounded.** Repeated alerts fold into the open case, and at most three alert cases and three Threat Events cases per zone are open at once.
-- **The broker owns the API budget.** The Cloudflare API allows [1,200 requests per five minutes per user](https://developers.cloudflare.com/fundamentals/api/reference/limits/). Security events are one GraphQL request per case. HTTP 429 and 5xx become retryable errors, and Workflow retries back off exponentially.
+- **The broker owns the API budget.** The Cloudflare API allows [1,200 requests per five minutes per user](https://developers.cloudflare.com/fundamentals/api/reference/limits/). Security events are three GraphQL requests per case (one for the events, one per client signal), and the baseline two. HTTP 429 and 5xx become retryable errors, and Workflow retries back off exponentially.
 - **Reads are bounded.** Windows are at most 7 days, API responses at most 4 MiB, read as a stream with the limit enforced while reading.
 - **Changes serialize per zone, not globally.** Each zone has its own Durable Object.
 - **The case list stays fast as it grows.** It is keyset-paged on `(created_at, id)` in both directions, never by offset; status, zone and trigger filters have their own indexes; and the match count stops at 10,000, so a list view never counts an unbounded table. Free-text search matches case and zone ID prefixes and any part of the reference or the opener; past a few hundred thousand cases, move it to an FTS5 table. A D1 export [cannot include virtual tables](https://developers.cloudflare.com/d1/best-practices/import-export-data/) such as FTS5, so the [backup](DEPLOYMENT.md#backup-and-restore) would then need to drop the table before an export and rebuild it after.

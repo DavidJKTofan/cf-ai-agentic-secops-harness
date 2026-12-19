@@ -7,6 +7,15 @@ export const T2_SIGNALS = ["waf_attack", "bot_score_low"] as const;
 export type T2Signal = (typeof T2_SIGNALS)[number];
 
 /**
+ * Where the evidence shows each signal on a host and path: the item, and its list of rows.
+ * The expressions in templates/t2.ts match the same events these rows count.
+ */
+export const T2_SIGNAL_EVIDENCE: Record<T2Signal, { item: string; rows: string }> = {
+	waf_attack: { item: "ev-waf-attack-score", rows: "attackScore" },
+	bot_score_low: { item: "ev-client-bots", rows: "lowScore" },
+};
+
+/**
  * The Cloudflare Managed Ruleset: the only managed ruleset T3 runs a rule from. Its rules
  * act on their own; the OWASP Core Ruleset's rules only add to an anomaly score, so running
  * one of them alone would never log or block anything.

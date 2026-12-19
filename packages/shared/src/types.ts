@@ -96,7 +96,8 @@ export type EvidenceSource =
 	| "rulesets_api"
 	| "intel"
 	| "threat_events"
-	| "zero_wire";
+	| "zero_wire"
+	| "case_history"; // the harness's own closed cases, from D1
 
 export interface EvidenceItem {
 	/** Short, deterministic ID such as `ev-security-events`; models cite this ID. */

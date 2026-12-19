@@ -302,6 +302,18 @@ describe("case page", () => {
 		});
 	});
 
+	it("shows earlier cases as evidence, and a source a newer orchestrator added instead of failing", async () => {
+		const { view } = await seeded();
+		const item = { ...view.evidence[0]!, id: "ev-case-history", source: "case_history" as const, summary: { cases: [] } };
+		const unknown = { ...item, id: "ev-future", source: "not_known_yet" as never, status: "not_checked" as const, reason: "test" };
+		await fake().__seed({ ...view, evidence: [...view.evidence, item, unknown] });
+		const response = await request(`/cases/${view.id}`);
+		expect(response.status).toBe(200);
+		const page = await response.text();
+		expect(page).toContain("Earlier cases in this harness");
+		expect(page).toContain("not_known_yet");
+	});
+
 	it("links only URLs on trusted hosts in evidence, and collapses long evidence", async () => {
 		const long = JSON.stringify({ briefing: "https://radar.cloudflare.com/zero-wire/x", other: "https://evil.example/phish", js: "javascript:alert(1)", rows: Array.from({ length: 120 }, (_, i) => ({ i })) });
 		const { view } = await seeded({}, {}, { "ev-security-events": long });

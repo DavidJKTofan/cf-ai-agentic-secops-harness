@@ -2,8 +2,8 @@ import type { SpecialistDefinition } from "./types.ts";
 
 export const exposure: SpecialistDefinition = {
 	name: "exposure",
-	promptVersion: "exposure-v7",
-	sources: ["zero_wire", "rulesets_api", "security_analytics"],
+	promptVersion: "exposure-v8",
+	sources: ["zero_wire", "rulesets_api", "security_analytics", "case_history"],
 	templates: ["T3_managed_rule_override"],
 	appliesTo: (trigger) => trigger === "zero_wire",
 	instructions: `You are the exposure specialist for a Zero Wire briefing.
@@ -14,6 +14,10 @@ Known Exploited Vulnerabilities catalog, or false), epss (probability of exploit
 ssvc.exploitation (NONE, POC or ACTIVE) and the affected products and versions. Use it
 for how urgent the CVE is, and to say whether the technology the events show falls in
 the affected versions. It never gives a rule ID.
+ev-case-history lists earlier cases on this zone: what was proposed, whether a person
+approved or rejected it, and what the rule matched in Log. It is context. Cite it only
+together with an item of this case's window, never take a template parameter from it, and
+if a person rejected the same change before, say so in a claim.
 Decide, from the evidence only: does the affected technology or path appear in the
 events; which managed rules cover the CVE; what each of those rules does on this zone;
 and whether it matched.

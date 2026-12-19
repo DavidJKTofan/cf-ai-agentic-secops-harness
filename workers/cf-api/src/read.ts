@@ -6,6 +6,7 @@
 import {
 	BROKER_ERROR_CODES,
 	BrokerError,
+	CLIENT_SIGNAL_GROUPS,
 	CVE_ID,
 	HOSTNAME,
 	isIp,
@@ -17,6 +18,8 @@ import {
 	SECURITY_EVENT_JOINT_GROUPS,
 	sha256Hex,
 	type CaseWindow,
+	type ClientSignalsBody,
+	type ClientSignalsQuery,
 	type ManagedRuleInfo,
 	type ManagedRulesBody,
 	type ManagedZone,
@@ -37,7 +40,7 @@ import {
 	type TrafficBaselineQuery,
 	type ZonePlanBody,
 } from "@secops/shared";
-import { RULE_MATCHES_QUERY, SECURITY_EVENTS_QUERY, TRAFFIC_BASELINE_QUERY } from "./graphql.ts";
+import { CLIENT_SIGNALS_QUERIES, RULE_MATCHES_QUERY, SECURITY_EVENTS_QUERY, TRAFFIC_BASELINE_QUERY } from "./graphql.ts";
 import { cfApi, describeErrors, type ApiEnvelope } from "./http.ts";
 import { assertManagedZone, assertPhase } from "./policy.ts";
 import type { BrokerSettings } from "./settings.ts";
@@ -268,6 +271,26 @@ export async function trafficBaseline(ctx: ReadContext, q: TrafficBaselineQuery)
 	if (!Array.isArray(groups)) return unavailable(request, "unexpected GraphQL response shape", now);
 	// A missing aggregate stays null: the sum of the top groups is not the total.
 	return ok(request, { total: aggregateCount(result.zone.total), groups: groupRows(groups) }, null, now);
+}
+
+/**
+ * One detection signal of the clients in the security events: how many events carry it, and
+ * the top rows by host, path and action. The signal picks a fixed query; nothing from the
+ * caller reaches the query text.
+ */
+export async function clientSignals(ctx: ReadContext, q: ClientSignalsQuery): Promise<ReadResult<ClientSignalsBody>> {
+	assertManagedZone(ctx.settings, q.zoneId);
+	if (!Object.hasOwn(CLIENT_SIGNAL_GROUPS, q.signal)) throw new BrokerError(BROKER_ERROR_CODES.invalid, "unknown client signal");
+	const { start, end } = checkWindow(q.window, ctx.now());
+	const variables = { zoneTag: q.zoneId, start, end, limit: clampLimit(q.limit, 10) };
+	const request = `POST /graphql firewallEventsAdaptiveGroups(${q.signal}) ${JSON.stringify(variables)}`;
+	const result = await graphqlZone(ctx, CLIENT_SIGNALS_QUERIES[q.signal], variables);
+	const now = ctx.now();
+	if ("reason" in result) return unavailable(request, result.reason, now);
+	const names = Object.keys(CLIENT_SIGNAL_GROUPS[q.signal]);
+	if (!names.every((name) => Array.isArray(result.zone[name]))) return unavailable(request, "unexpected GraphQL response shape", now);
+	const groups = Object.fromEntries(names.map((name) => [name, { total: aggregateCount(result.zone[`${name}_total`]), rows: groupRows(result.zone[name]) }]));
+	return ok(request, { events: aggregateCount(result.zone.events), groups }, null, now);
 }
 
 export async function ruleMatches(ctx: ReadContext, q: RuleMatchesQuery): Promise<ReadResult<unknown[]>> {

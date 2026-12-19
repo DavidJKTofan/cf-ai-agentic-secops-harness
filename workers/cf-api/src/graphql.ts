@@ -4,7 +4,7 @@
 // Field names follow the GraphQL Analytics schema for firewallEventsAdaptiveGroups and
 // httpRequestsAdaptiveGroups. If your plan lacks a field, the API returns an error and
 // the collector records the source as not_checked with that error as the reason.
-import { SECURITY_EVENT_DIMENSIONS, SECURITY_EVENT_JOINT_GROUPS, SECURITY_EVENT_TOP_DETAILS } from "@secops/shared";
+import { CLIENT_SIGNAL_GROUPS, SECURITY_EVENT_DIMENSIONS, SECURITY_EVENT_JOINT_GROUPS, SECURITY_EVENT_TOP_DETAILS, type ClientSignal } from "@secops/shared";
 
 const EVENTS_FILTER = "filter: { datetime_geq: $start, datetime_leq: $end }";
 
@@ -66,6 +66,47 @@ export const TRAFFIC_BASELINE_QUERY = `query TrafficBaseline($zoneTag: string, $
     }
   }
 }`;
+
+/**
+ * Which events each grouping of CLIENT_SIGNAL_GROUPS counts. A bot score of 0 means the
+ * request was not scored, and an empty category means "not a verified bot".
+ */
+const SIGNAL_FILTERS: Record<string, string> = {
+	lowScore: 'botScore_geq: 1, botScore_lt: 30, verifiedBotCategory: ""',
+	verifiedBots: 'verifiedBotCategory_neq: ""',
+	attackScore: 'wafAttackScoreClass: "attack"',
+};
+
+function clientSignalsQuery(signal: ClientSignal): string {
+	const groups = Object.entries(CLIENT_SIGNAL_GROUPS[signal]).map(([name, dims]) => {
+		const filter = `filter: { datetime_geq: $start, datetime_leq: $end, ${SIGNAL_FILTERS[name]} }`;
+		return `      ${name}_total: firewallEventsAdaptiveGroups(limit: 1, ${filter}) {
+        count
+      }
+      ${name}: firewallEventsAdaptiveGroups(limit: $limit, ${filter}, orderBy: [count_DESC]) {
+        count
+        dimensions {
+          ${dims.join("\n          ")}
+        }
+      }`;
+	});
+	return `query ClientSignals($zoneTag: string, $start: Time, $end: Time, $limit: uint64!) {
+  viewer {
+    zones(filter: { zoneTag: $zoneTag }) {
+      events: firewallEventsAdaptiveGroups(limit: 1, ${EVENTS_FILTER}) {
+        count
+      }
+${groups.join("\n")}
+    }
+  }
+}`;
+}
+
+/** One fixed query per signal: the API refuses a whole query over one field the zone has no access to. */
+export const CLIENT_SIGNALS_QUERIES: Record<ClientSignal, string> = {
+	bots: clientSignalsQuery("bots"),
+	waf_attack: clientSignalsQuery("waf_attack"),
+};
 
 export const RULE_MATCHES_QUERY = `query RuleMatches($zoneTag: string, $ruleId: string, $start: Time, $end: Time, $limit: uint64!) {
   viewer {
