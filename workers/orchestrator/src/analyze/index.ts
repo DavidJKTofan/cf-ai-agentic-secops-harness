@@ -1,14 +1,15 @@
 // Analysis, one specialist at a time: pick the evidence it may read, call the model
 // (model.ts, the only model call), validate in code (validate.ts), store the result.
 // Synthesis is deterministic code over the stored, validated analyses.
-import { errorMessage, type CaseParams, type EvidenceItem, type Finding } from "@secops/shared";
+import { errorMessage, type CaseParams, type ClaimCheck, type EvidenceItem, type Finding } from "@secops/shared";
 import LESSONS from "../../LESSONS.md?raw";
 import { listAnalyses, saveAnalysis, saveFinding } from "../cases.ts";
-import { listItems, putOnce, type StoreDeps } from "../evidence-store.ts";
+import { listItems, putOnce, toFacts, type StoreDeps } from "../evidence-store.ts";
 import { validateOutput } from "../validate.ts";
-import { callModel, type CaseContext, type ModelRunner } from "./model.ts";
+import { buildClaimCheck, readClaimCheck } from "./claim-check.ts";
+import { callClaimCheck, callModel, type CaseContext, type ModelRunner } from "./model.ts";
 import type { SpecialistDefinition } from "./specialists/types.ts";
-import { synthesize } from "./synthesis.ts";
+import { synthesize, type ClaimChecks } from "./synthesis.ts";
 
 export { LESSONS };
 
@@ -23,6 +24,8 @@ export interface Attempt {
 }
 
 export const analysisKey = (caseId: string, version: number, specialist: string) => `cases/${caseId}/v${version}/analyses/${specialist}.json`;
+
+export const claimCheckKey = (caseId: string, version: number, specialist: string) => `cases/${caseId}/v${version}/claim-checks/${specialist}.json`;
 
 export function caseContext(params: CaseParams): CaseContext {
 	return {
@@ -96,8 +99,42 @@ export async function validateSpecialist(
 	return { specialist: specialist.name, claims: analysis.claims.length, dropped: analysis.dropped.length, rejected: analysis.rejected ?? null };
 }
 
-export async function synthesizeCase(db: D1Database, caseId: string, version: number, now: number): Promise<Finding> {
-	const finding = synthesize(await listAnalyses(db, caseId, version));
+/**
+ * The claim check for one specialist's validated claims, in their order. Advisory: a check
+ * that cannot run says why on each claim, and never throws once its attempts are used up.
+ */
+export async function checkClaims(
+	ai: ModelRunner,
+	deps: StoreDeps,
+	settings: { gatewayId: string; model: string },
+	caseId: string,
+	version: number,
+	specialist: string,
+	attempt: Attempt,
+): Promise<ClaimCheck[]> {
+	const claims = (await listAnalyses(deps.db, caseId, version)).find((a) => a.specialist === specialist)?.claims ?? [];
+	if (claims.length === 0) return [];
+	const skipped = (reason: string) => claims.map((): ClaimCheck => ({ model: settings.model, supported: null, reason }));
+	const request = buildClaimCheck(claims, toFacts(await listItems(deps.db, caseId, version)));
+	if ("reason" in request) return skipped(request.reason);
+	let raw: string;
+	try {
+		raw = await callClaimCheck(ai, settings.gatewayId, settings.model, { caseId, specialist }, request);
+	} catch (err) {
+		if (attempt.current < attempt.max) throw err;
+		return skipped(`the claim check failed: ${errorMessage(err)}`.slice(0, 300));
+	}
+	// Kept like a specialist's raw answer: under the case, so deleting the case removes it.
+	await putOnce(deps.bucket, claimCheckKey(caseId, version, specialist), raw);
+	return readClaimCheck(raw, claims.length).map((supported) => ({
+		model: settings.model,
+		supported,
+		...(supported === null ? { reason: "the model gave no usable answer for this claim" } : {}),
+	}));
+}
+
+export async function synthesizeCase(db: D1Database, caseId: string, version: number, now: number, checks: ClaimChecks = {}): Promise<Finding> {
+	const finding = synthesize(await listAnalyses(db, caseId, version), checks);
 	await saveFinding(db, caseId, finding, now);
 	return finding;
 }

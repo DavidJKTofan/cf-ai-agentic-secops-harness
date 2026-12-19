@@ -202,6 +202,20 @@ describe("safe defaults (a fresh clone changes nothing)", () => {
 		expect(ids(deploy).length).toBe(4);
 	});
 
+	it("leaves the claim check off, and will not deploy a model it does not know", () => {
+		expect(text(configs.orchestrator, "AI_CLAIM_CHECK_MODEL")).toBe("");
+		const list = (file: string) => /const CLAIM_CHECK_MODELS = \[([^\]]+)\]/.exec(readFileSync(join(root, file), "utf8"))?.[1];
+		expect(list("scripts/deploy.mjs")).toBeDefined();
+		expect(list("scripts/deploy.mjs")).toBe(list("workers/orchestrator/src/analyze/claim-check.ts"));
+		let stderr = "";
+		try {
+			execFileSync("node", ["scripts/deploy.mjs", "--dry-run"], { cwd: root, env: { ...cleanEnv(), SECOPS_AI_CLAIM_CHECK_MODEL: "@cf/cloudflare/clef-3" }, stdio: "pipe" });
+		} catch (err) {
+			stderr = (err as { stderr: Buffer }).stderr.toString();
+		}
+		expect(stderr).toContain("SECOPS_AI_CLAIM_CHECK_MODEL must be empty (off) or one of");
+	});
+
 	it("passes every build setting through the GitHub deploy and documents it in DEPLOYMENT.md", () => {
 		const names = new Set<string>();
 		for (const dir of Object.values(WORKERS)) {

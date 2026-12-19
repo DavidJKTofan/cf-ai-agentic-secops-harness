@@ -3,7 +3,7 @@
 // Model-written claims are shown elsewhere on the page, always next to their evidence.
 import type { CaseView, Classification, TemplateId } from "@secops/shared";
 import { html, path, when, type SafeHtml } from "./html.ts";
-import { CLASSIFICATION_LABELS, OUTCOME_LABELS, STATUS_LABELS, isAwaitingDecision, isWorking, type Tone } from "./labels.ts";
+import { CLASSIFICATION_LABELS, OUTCOME_LABELS, STATUS_LABELS, isAwaitingDecision, isDoubtful, isWorking, type Tone } from "./labels.ts";
 import { briefingLink, dashZone, ext, sourceLinks, workflowInstanceUrl, type LinkContext } from "./links.ts";
 
 export const TEMPLATE_LABELS: Record<TemplateId, string> = {
@@ -88,6 +88,18 @@ function notCheckedSteps(v: CaseView, ctx: LinkContext): Step[] {
 		{
 			text: html`<strong>${items.length} evidence items were not checked</strong>, so the finding rests on partial data. Check them by hand in ${and([...dashboards].map(([href, label]) => ext(href, label)))}.`,
 			why: html`<ul class="reasons">${byReason(items, (e) => e.reason ?? "unknown").map((g) => html`<li>${and(g.items.map(evLink))}: ${g.reason}</li>`)}</ul>Not checked is not the same as nothing found.`,
+		},
+	];
+}
+
+/** Claims the claim check doubts, when it is on. It says where to look first, never what is true. */
+function doubtSteps(v: CaseView): Step[] {
+	const doubts = (v.finding?.claims ?? []).filter(isDoubtful).length;
+	if (doubts === 0) return [];
+	return [
+		{
+			text: html`Start with the <strong>${doubts} claim(s)</strong> marked <em>Check this claim</em>: open the evidence each one cites and compare.`,
+			why: "A second model doubts that the cited evidence says what the claim says. It can be wrong either way, so the other claims still need reading.",
 		},
 	];
 }
@@ -309,6 +321,7 @@ export function outcomeSummary(v: CaseView, ctx: LinkContext, viewer: Viewer): O
 			// A Zero Wire case's coverage comes first: it may matter more than the proposal waiting here.
 			steps: tail([
 				...coverageSteps(v),
+				...doubtSteps(v),
 				{ text: html`Read the claims below and open the evidence each one cites.` },
 				{ text: html`Check the <a href="#proposals">exact request body and its diff</a>: that is what the broker will send, byte for byte.` },
 				viewer.canDecide
@@ -353,7 +366,7 @@ export function outcomeSummary(v: CaseView, ctx: LinkContext, viewer: Viewer): O
 
 	const o = OUTCOME_LABELS[v.outcome];
 	const reason = v.outcomeReason ?? "";
-	const common = [...notCheckedSteps(v, ctx), ...rejectedSteps(v)];
+	const common = [...doubtSteps(v), ...notCheckedSteps(v, ctx), ...rejectedSteps(v)];
 	const hint = f ? CLASSIFICATION_HINTS[f.classification] : undefined;
 	const found = classification ? html`Classification <strong>${classification}</strong> with ${claimCount} validated claim(s).` : html`No finding was recorded.`;
 

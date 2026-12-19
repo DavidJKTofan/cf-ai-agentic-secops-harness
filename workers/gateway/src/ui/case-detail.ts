@@ -3,11 +3,11 @@
 // claims, links to every cited evidence item, each rendered rule exactly as it will be
 // sent, its dry-run result and a diff against the current rule. Items that were not
 // checked are highlighted, because "not checked" never means "nothing found".
-import type { AuditEvent, CaseView, EvidenceItem, EvidenceView, Proposal } from "@secops/shared";
+import type { AuditEvent, CaseView, ClaimCheck, EvidenceItem, EvidenceView, Proposal } from "@secops/shared";
 import { decisionForm } from "./approvals.ts";
 import { prettyJson, renderDiff } from "./diff.ts";
 import { html, path, shortHash, when, type SafeHtml } from "./html.ts";
-import { ago, CLASSIFICATION_LABELS, classificationBadge, duration, evidenceBadge, isAwaitingDecision, isWorking, OUTCOME_LABELS, outcomeBadge, promotionTarget, statusBadge, TRIGGER_LABELS } from "./labels.ts";
+import { ago, CLASSIFICATION_LABELS, classificationBadge, duration, evidenceBadge, isAwaitingDecision, isDoubtful, isWorking, OUTCOME_LABELS, outcomeBadge, promotionTarget, statusBadge, TRIGGER_LABELS } from "./labels.ts";
 import { listHref } from "./cases.ts";
 import { briefingLink, cveLink, dashZone, ext, itemLinks, linkify, sourceLinkList, sourceLinks, workflowInstanceUrl, workflowUrl, type LinkContext } from "./links.ts";
 import { isApplyingDecision, outcomeSummary, TEMPLATE_LABELS, type Viewer } from "./next-steps.ts";
@@ -245,6 +245,24 @@ function skeleton(label: string): SafeHtml {
 
 // ── Finding ───────────────────────────────────────────────────────────────
 
+/** The claim's doubt, if the claim check has one. Nothing is shown otherwise: no doubt is not a confirmation. */
+function doubt(claim: { check?: ClaimCheck }): SafeHtml {
+	if (!isDoubtful(claim)) return html``;
+	const percent = Math.floor((claim.check?.supported ?? 0) * 100);
+	return html`<span class="sub"><span class="badge warn">Check this claim</span> <span class="muted small">a second model gives ${percent}% that the cited evidence says this</span></span>`;
+}
+
+/** What the claim check covered, and what its silence does not mean. Empty when it is off. */
+function claimCheckNote(claims: NonNullable<CaseView["finding"]>["claims"]): SafeHtml {
+	const checked = claims.filter((c) => c.check);
+	if (checked.length === 0) return html``;
+	const missed = checked.filter((c) => c.check?.supported === null);
+	const reasons = [...new Set(missed.map((c) => c.check?.reason ?? "unknown reason"))];
+	return html`<p class="muted small"><a href="/glossary#claim-check">Claim check</a>: <code>${checked[0]!.check!.model}</code> compared ${checked.length - missed.length} of ${claims.length} claim(s) with the evidence they cite and doubts ${claims.filter(isDoubtful).length}. It only marks doubts and is sometimes wrong: a claim without a mark is not confirmed.${
+		missed.length > 0 ? html` ${missed.length} claim(s) were not reviewed: ${reasons.join("; ")}.` : ""
+	}</p>`;
+}
+
 function finding(v: CaseView): SafeHtml {
 	const f = v.finding;
 	if (!f) {
@@ -262,9 +280,9 @@ ${
 		: html`<div class="table-wrap"><table class="stack-table"><thead><tr><th scope="col">Claim</th><th scope="col">Assertion</th><th scope="col">Confidence</th><th scope="col">Specialist</th><th scope="col">Evidence</th></tr></thead><tbody>
 ${f.claims.map(
 	(c) =>
-		html`<tr><td class="claim-text full" data-label="Claim">${linkify(c.text)}</td><td data-label="Assertion">${c.assertion}</td><td data-label="Confidence"><span class="${`badge ${c.confidence === "high" ? "good" : c.confidence === "medium" ? "info" : ""}`}">${c.confidence}</span></td><td data-label="Specialist">${c.specialist}</td><td data-label="Evidence">${c.evidence_ids.map((id) => html`${evidenceLink(v, id)} `)}</td></tr>`,
+		html`<tr><td class="claim-text full" data-label="Claim">${linkify(c.text)}${doubt(c)}</td><td data-label="Assertion">${c.assertion}</td><td data-label="Confidence"><span class="${`badge ${c.confidence === "high" ? "good" : c.confidence === "medium" ? "info" : ""}`}">${c.confidence}</span></td><td data-label="Specialist">${c.specialist}</td><td data-label="Evidence">${c.evidence_ids.map((id) => html`${evidenceLink(v, id)} `)}</td></tr>`,
 )}
-</tbody></table></div>`
+</tbody></table></div>${claimCheckNote(f.claims)}`
 }`;
 }
 

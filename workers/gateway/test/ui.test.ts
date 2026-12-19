@@ -302,6 +302,44 @@ describe("case page", () => {
 		});
 	});
 
+	describe("the claim check", () => {
+		const MODEL = "@cf/cloudflare/clef-2";
+		const withChecks = async (...checks: Array<{ supported: number | null; reason?: string } | null>) => {
+			const { view } = await seeded();
+			const base = view.finding!.claims[0]!;
+			const claims = checks.map((c, i) => ({ ...base, text: `Claim number ${i}.`, ...(c ? { check: { model: MODEL, ...c } } : {}) }));
+			await fake().__seed({ ...view, finding: { ...view.finding!, claims } });
+			return (await request(`/cases/${view.id}`)).text();
+		};
+		const marks = (page: string) => page.match(/<span class="badge warn">Check this claim<\/span>/g)?.length ?? 0;
+
+		it("marks only the claims it doubts, and sends the approver to them first", async () => {
+			const page = await withChecks({ supported: 0.031 }, { supported: 0.5 }, { supported: 0.98 });
+			expect(marks(page)).toBe(1);
+			expect(page).toMatch(/Claim number 0\.<span class="sub"><span class="badge warn">Check this claim<\/span>[^<]*<span class="muted small">a second model gives 3% /);
+			expect(page).toContain("Start with the <strong>1 claim(s)</strong> marked <em>Check this claim</em>");
+			expect(page.indexOf("Start with the")).toBeLessThan(page.indexOf("Read the claims below"));
+			// The decision is still the approver's: nothing is disabled.
+			expect(page).toContain("Approve: deploy in Log");
+		});
+
+		it("never presents a claim without a mark as confirmed", async () => {
+			const page = await withChecks({ supported: 1 });
+			expect(marks(page)).toBe(0);
+			expect(page).not.toContain("Start with the");
+			expect(page).toContain("a claim without a mark is not confirmed");
+			expect(page).not.toMatch(/100%|badge good">(verified|supported|confirmed)/i);
+		});
+
+		it("says which claims were not reviewed and why, escaped, and nothing when the check is off", async () => {
+			const page = await withChecks({ supported: null, reason: `failed: ${XSS}` }, { supported: 0.9 });
+			expect(page).toContain("compared 1 of 2 claim(s)");
+			expect(page).toContain("1 claim(s) were not reviewed: failed: &lt;script&gt;");
+			expect(page).not.toContain(XSS);
+			expect(await withChecks(null)).not.toMatch(/Claim check|Check this claim/);
+		});
+	});
+
 	it("shows earlier cases as evidence, and a source a newer orchestrator added instead of failing", async () => {
 		const { view } = await seeded();
 		const item = { ...view.evidence[0]!, id: "ev-case-history", source: "case_history" as const, summary: { cases: [] } };

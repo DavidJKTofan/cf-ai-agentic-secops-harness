@@ -2,8 +2,12 @@
 // model name, a specialist definition and evidence facts – never `env`, headers or
 // credentials. It passes no `tools`, so the model cannot call functions, APIs or MCP
 // servers. Evidence goes in delimited, labeled as untrusted data.
+//
+// Two calls: callModel asks a specialist for claims (JSON Mode), and callClaimCheck asks a
+// decision model whether the cited evidence supports them (typed yes/no questions).
 import type { CaseTrigger, CaseWindow, EvidenceFact } from "@secops/shared";
 import { CATALOG } from "../catalog.ts";
+import type { ClaimCheckRequest } from "./claim-check.ts";
 import { SPECIALIST_JSON_SCHEMA } from "./schema.ts";
 import type { SpecialistDefinition } from "./specialists/types.ts";
 
@@ -157,4 +161,26 @@ export async function callModel(
 		{ gateway: { id: gatewayId, metadata: { caseId: input.context.caseId, specialist: specialist.name } } },
 	);
 	return extractText(response);
+}
+
+/**
+ * Asks a decision model (Clef) about one specialist's validated claims, through the same AI
+ * Gateway. It takes a state and typed questions instead of messages, and answers with a
+ * probability per question: no text, so there is nothing to inject into. Returns the raw
+ * answer, unread; claim-check.ts reads it.
+ */
+export async function callClaimCheck(
+	ai: ModelRunner,
+	gatewayId: string,
+	model: string,
+	context: { caseId: string; specialist: string },
+	request: ClaimCheckRequest,
+): Promise<string> {
+	const response = await ai.run(
+		model,
+		// The body names the model again, without its "@cf/cloudflare/" prefix.
+		{ model: model.split("/").at(-1), state: request.state, questions: request.questions },
+		{ gateway: { id: gatewayId, metadata: { caseId: context.caseId, specialist: context.specialist, call: "claim-check" } } },
+	);
+	return JSON.stringify(response ?? null).slice(0, MAX_OUTPUT_CHARS);
 }

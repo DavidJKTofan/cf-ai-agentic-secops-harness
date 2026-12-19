@@ -197,9 +197,29 @@ export interface TemplateCandidate {
 	specialist: string;
 }
 
+/**
+ * An optional second look at one claim: does the evidence it cites say what its text says?
+ * Advice for the reader only. It never changes the finding, a proposal or the outcome.
+ */
+export interface ClaimCheck {
+	/** The decision model that judged the claim. */
+	model: string;
+	/** Probability (0 to 1) that the cited evidence supports the claim as written; null when it was not reviewed. */
+	supported: number | null;
+	/** Why the claim was not reviewed. */
+	reason?: string;
+}
+
+/**
+ * Below this, a claim is shown as doubtful. Above it nothing is shown: the probability is
+ * not calibrated on this harness's cases, and no doubt is not a confirmation.
+ */
+export const CLAIM_DOUBT_BELOW = 0.5;
+
 export interface Finding {
 	classification: Classification;
-	claims: Array<Claim & { specialist: string }>;
+	/** `check` is set only when the claim check is on (SECOPS_AI_CLAIM_CHECK_MODEL). */
+	claims: Array<Claim & { specialist: string; check?: ClaimCheck }>;
 	evidenceIds: string[];
 	/** The narrowest candidate overall; propose/ picks the narrowest *allowed* one. */
 	template: TemplateId | null;

@@ -1,7 +1,7 @@
 // Synthesis: deterministic code, no model call. It merges the specialists' validated
 // claims into one finding, picks the classification by priority, and orders template
 // candidates from narrowest to broadest. It cannot request new evidence.
-import type { Classification, Finding, TemplateCandidate, ValidatedAnalysis } from "@secops/shared";
+import type { ClaimCheck, Classification, Finding, TemplateCandidate, ValidatedAnalysis } from "@secops/shared";
 import { NARROWEST_FIRST } from "../catalog.ts";
 
 /** Attack classes first, so a single exploit finding is never hidden behind "benign". */
@@ -43,9 +43,21 @@ export function noCandidateReason(finding: Pick<Finding, "passedOver">): string 
 	return reason.length > MAX_REASON ? `${reason.slice(0, MAX_REASON - 1)}…` : reason;
 }
 
-export function synthesize(analyses: ValidatedAnalysis[]): Finding {
+/** Claim checks by specialist, in the order of that specialist's claims. */
+export type ClaimChecks = Record<string, ClaimCheck[]>;
+
+/**
+ * `checks` are copied onto the claims they are about, for the reader. Nothing here reads
+ * them: the classification, the candidates and the evidence are the same without them.
+ */
+export function synthesize(analyses: ValidatedAnalysis[], checks: ClaimChecks = {}): Finding {
 	const usable = analyses.filter((a) => !a.rejected && a.claims.length > 0);
-	const claims = usable.flatMap((a) => a.claims.map((c) => ({ ...c, specialist: a.specialist })));
+	const claims = usable.flatMap((a) =>
+		a.claims.map((c, i) => {
+			const check = checks[a.specialist]?.[i];
+			return { ...c, specialist: a.specialist, ...(check ? { check } : {}) };
+		}),
+	);
 	if (claims.length === 0) {
 		return { classification: "insufficient_evidence", claims: [], evidenceIds: [], template: null, parameters: {}, recommendedBy: null, candidates: [] };
 	}

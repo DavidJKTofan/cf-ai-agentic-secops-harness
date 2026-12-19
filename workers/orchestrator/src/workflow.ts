@@ -18,13 +18,14 @@ import {
 	type CaseOutcome,
 	type CaseParams,
 	type CaseStatus,
+	type ClaimCheck,
 	type HarnessNotification,
 	type NotificationEvent,
 	type PendingDecision,
 	type Stage,
 } from "@secops/shared";
-import { caseContext, runSpecialist, synthesizeCase, validateSpecialist, type Attempt } from "./analyze/index.ts";
-import { noCandidateReason } from "./analyze/synthesis.ts";
+import { caseContext, checkClaims, runSpecialist, synthesizeCase, validateSpecialist, type Attempt } from "./analyze/index.ts";
+import { noCandidateReason, type ClaimChecks } from "./analyze/synthesis.ts";
 import type { ModelRunner } from "./analyze/model.ts";
 import { specialistsFor } from "./analyze/specialists/index.ts";
 import { broker } from "./broker.ts";
@@ -51,6 +52,8 @@ import { readCaseSettings, type CaseSettings } from "./settings.ts";
 export const COLLECT_STEP = { retries: { limit: 3, delay: "10 seconds", backoff: "exponential" }, timeout: "2 minutes" } as const;
 /** One model call per attempt. */
 export const MODEL_STEP = { retries: { limit: 2, delay: "15 seconds", backoff: "exponential" }, timeout: "5 minutes" } as const;
+/** The optional claim check: advice, so it gets little time and never holds up a case. */
+export const CLAIM_CHECK_STEP = { retries: { limit: 1, delay: "5 seconds" }, timeout: "1 minute" } as const;
 /** Dry runs and writes: E_BUSY and E_RETRYABLE retry; policy and approval failures do not. */
 export const BROKER_STEP = { retries: { limit: 5, delay: "30 seconds", backoff: "exponential" }, timeout: "2 minutes" } as const;
 /** D1 and R2 bookkeeping. */
@@ -174,6 +177,24 @@ export class SecOpsCase extends WorkflowEntrypoint<Env, CaseParams> {
 		});
 	}
 
+	/**
+	 * The claim check for one specialist, or nothing when it is off. A step that fails or
+	 * times out is logged and the case goes on without it: advice never fails a case.
+	 */
+	private async claimCheck(step: WorkflowStep, ai: ModelRunner, settings: CaseSettings, caseId: string, specialist: string): Promise<ClaimCheck[]> {
+		// Settings stored by a case that started before this setting existed have no value.
+		const model = settings.aiClaimCheckModel;
+		if (!model) return [];
+		try {
+			return await step.do(`check claims ${specialist}`, CLAIM_CHECK_STEP, (ctx) =>
+				checkClaims(ai, this.deps, { gatewayId: settings.aiGatewayId, model }, caseId, 1, specialist, attempts(ctx, CLAIM_CHECK_STEP)),
+			);
+		} catch (err) {
+			log.warn("claim check skipped", { caseId, specialist, error: errorMessage(err) });
+			return [];
+		}
+	}
+
 	/** Alert, Zero Wire, schedule and threat-events cases: collect, analyze, propose, Log, then Block or roll back. */
 	private async investigate(params: CaseParams, settings: CaseSettings, step: WorkflowStep): Promise<CaseResult> {
 		const { caseId } = params;
@@ -193,11 +214,12 @@ export class SecOpsCase extends WorkflowEntrypoint<Env, CaseParams> {
 		}
 		await this.seal(step, caseId, 1);
 
-		// 2. Specialists in parallel: model call, then validation in code.
+		// 2. Specialists in parallel: model call, then validation in code, then (when it is
+		// on) a second model's look at the claims that are left.
 		await this.status(step, caseId, "analyzing");
 		const context = caseContext(params);
 		const ai = this.env.AI as unknown as ModelRunner;
-		await Promise.all(
+		const checked = await Promise.all(
 			specialistsFor(params.trigger).map(async (specialist) => {
 				const output = await step.do(`model ${specialist.name}`, MODEL_STEP, (ctx) =>
 					runSpecialist(
@@ -213,9 +235,11 @@ export class SecOpsCase extends WorkflowEntrypoint<Env, CaseParams> {
 				await step.do(`validate ${specialist.name}`, STORE_STEP, () =>
 					validateSpecialist(deps, caseId, 1, specialist, output, settings.aiModel, Date.now()),
 				);
+				return [specialist.name, await this.claimCheck(step, ai, settings, caseId, specialist.name)] as const;
 			}),
 		);
-		const finding = await step.do("synthesize", STORE_STEP, () => synthesizeCase(deps.db, caseId, 1, Date.now()));
+		const checks: ClaimChecks = Object.fromEntries(checked);
+		const finding = await step.do("synthesize", STORE_STEP, () => synthesizeCase(deps.db, caseId, 1, Date.now(), checks));
 
 		// 3. Report, or propose the narrowest allowed change.
 		if (finding.claims.length === 0) return this.close(step, caseId, "insufficient_evidence", "no claim survived validation");

@@ -1,0 +1,1213 @@
+{
+	"about": "Invented claims about invented evidence (RFC 5737 addresses, example.com), labeled by hand, in the shape the collectors write. Used by scripts/eval-claim-check.mjs. `login` was used while the questions and definitions were written, so its result is optimistic. `cms` was written afterwards and never tuned against: judge a model by it, and add new cases there rather than change the questions until it passes.",
+	"sets": [
+		{
+			"name": "login",
+			"evidence": [
+				{
+					"id": "ev-security-events",
+					"source": "security_analytics",
+					"status": "match",
+					"summary": {
+						"window": {
+							"start": "2026-12-01T00:00:00Z",
+							"end": "2026-12-01T01:00:00Z"
+						},
+						"totalEvents": 1190,
+						"windowComplete": true,
+						"byAction": [
+							{
+								"value": "log",
+								"count": 1010,
+								"share": 0.849
+							},
+							{
+								"value": "skip",
+								"count": 140,
+								"share": 0.118
+							},
+							{
+								"value": "block",
+								"count": 40,
+								"share": 0.034
+							}
+						],
+						"topPaths": [
+							{
+								"value": "/api/login",
+								"count": 1010,
+								"share": 0.849
+							},
+							{
+								"value": "/health",
+								"count": 140,
+								"share": 0.118
+							},
+							{
+								"value": "/",
+								"count": 40,
+								"share": 0.034
+							}
+						],
+						"topJa4": [
+							{
+								"value": "t13d1516h2_8daaf6152771_e5627efa2ab1",
+								"count": 1010,
+								"share": 0.849
+							},
+							{
+								"value": "t13d1517h2_8daaf6152771_b0da82dd1658",
+								"count": 180,
+								"share": 0.151
+							}
+						],
+						"topClientIps": [
+							{
+								"value": "203.0.113.7",
+								"count": 760,
+								"share": 0.639
+							},
+							{
+								"value": "203.0.113.8",
+								"count": 250,
+								"share": 0.21
+							},
+							{
+								"value": "198.51.100.20",
+								"count": 140,
+								"share": 0.118
+							}
+						],
+						"topAsns": [
+							{
+								"value": "64496",
+								"count": 1010,
+								"share": 0.849
+							},
+							{
+								"value": "64500",
+								"count": 180,
+								"share": 0.151
+							}
+						]
+					}
+				},
+				{
+					"id": "ev-security-events-joint",
+					"source": "security_analytics",
+					"status": "match",
+					"summary": {
+						"window": {
+							"start": "2026-12-01T00:00:00Z",
+							"end": "2026-12-01T01:00:00Z"
+						},
+						"totalEvents": 1190,
+						"windowComplete": true,
+						"hostPathJa4": [
+							{
+								"host": "shop.example.com",
+								"path": "/api/login",
+								"ja4": "t13d1516h2_8daaf6152771_e5627efa2ab1",
+								"action": "log",
+								"count": 1010,
+								"share": 0.849
+							},
+							{
+								"host": "shop.example.com",
+								"path": "/health",
+								"ja4": "t13d1517h2_8daaf6152771_b0da82dd1658",
+								"action": "skip",
+								"count": 140,
+								"share": 0.118
+							},
+							{
+								"host": "shop.example.com",
+								"path": "/",
+								"ja4": "t13d1517h2_8daaf6152771_b0da82dd1658",
+								"action": "block",
+								"count": 40,
+								"share": 0.034
+							}
+						],
+						"hostPathRule": [
+							{
+								"host": "shop.example.com",
+								"path": "/health",
+								"ruleId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+								"action": "skip",
+								"count": 140,
+								"share": 0.118
+							}
+						]
+					}
+				},
+				{
+					"id": "ev-client-bots",
+					"source": "security_analytics",
+					"status": "match",
+					"summary": {
+						"window": {
+							"start": "2026-12-01T00:00:00Z",
+							"end": "2026-12-01T01:00:00Z"
+						},
+						"windowComplete": true,
+						"totalEvents": 1190,
+						"scope": "security events only, not all requests",
+						"lowScoreMeaning": "events from likely automated clients: bot score 1 to 29, and not a verified bot",
+						"lowScoreEvents": 990,
+						"lowScoreShare": 0.832,
+						"lowScore": [
+							{
+								"host": "shop.example.com",
+								"path": "/api/login",
+								"ja4": "t13d1516h2_8daaf6152771_e5627efa2ab1",
+								"action": "log",
+								"count": 990,
+								"share": 0.832
+							}
+						],
+						"verifiedBotsMeaning": "events from verified bots, such as search engines and monitoring services, with their category",
+						"verifiedBotsEvents": 140,
+						"verifiedBotsShare": 0.118,
+						"verifiedBots": [
+							{
+								"host": "shop.example.com",
+								"path": "/health",
+								"verifiedBotCategory": "Monitoring & Analytics",
+								"action": "skip",
+								"count": 140,
+								"share": 0.118
+							}
+						]
+					}
+				},
+				{
+					"id": "ev-traffic-baseline",
+					"source": "traffic_analytics",
+					"status": "match",
+					"summary": {
+						"window": {
+							"start": "2026-11-24T00:00:00Z",
+							"end": "2026-12-01T00:00:00Z"
+						},
+						"totalRequests": 84000,
+						"requestsInTopGroups": 61000,
+						"topGroups": 100,
+						"topGroupsShare": 0.726,
+						"topPaths": [
+							{
+								"path": "/",
+								"requests": 30000,
+								"ratio4xx": 0.01,
+								"ratio5xx": 0
+							},
+							{
+								"path": "/health",
+								"requests": 20000,
+								"ratio4xx": 0,
+								"ratio5xx": 0
+							},
+							{
+								"path": "/api/login",
+								"requests": 2400,
+								"ratio4xx": 0.52,
+								"ratio5xx": 0.01
+							}
+						],
+						"windowVsBaseline": {
+							"window": {
+								"start": "2026-12-01T00:00:00Z",
+								"end": "2026-12-01T01:00:00Z"
+							},
+							"allTraffic": {
+								"perHourInWindow": 1530,
+								"perHourInBaseline": 500,
+								"timesBaseline": 3.06
+							},
+							"paths": [
+								{
+									"path": "/api/login",
+									"requestsInWindow": 1020,
+									"perHourInWindow": 1020,
+									"perHourInBaseline": 14.3,
+									"timesBaseline": 71.4
+								},
+								{
+									"path": "/",
+									"requestsInWindow": 180,
+									"perHourInWindow": 180,
+									"perHourInBaseline": 178.6,
+									"timesBaseline": 1.01
+								},
+								{
+									"path": "/export",
+									"requestsInWindow": 60,
+									"perHourInWindow": 60,
+									"perHourInBaseline": null,
+									"timesBaseline": null
+								}
+							],
+							"note": "HTTP requests per hour, not security events. perHourInBaseline null: the path is outside the baseline's top groups, so its normal rate is unknown."
+						}
+					}
+				},
+				{
+					"id": "ev-zero-wire-rules",
+					"source": "rulesets_api",
+					"status": "match",
+					"summary": {
+						"matches": [
+							{
+								"name": "PHP-FPM - CVE:CVE-2026-0001",
+								"managedRulesetId": "efb7b8c949ac4650a09736fc376e9aee",
+								"ruleId": "5de7edfa648c4d6891dc3e7f84534ffa",
+								"matchedBy": "description",
+								"briefingDefaultAction": "block",
+								"ruleDefault": {
+									"action": "block",
+									"enabled": true
+								},
+								"onZone": {
+									"coverage": "logs_only",
+									"deployments": [
+										{
+											"executeRuleId": "44444444444444444444444444444444",
+											"action": "log",
+											"actionDecidedBy": "ruleset_override",
+											"enabled": true,
+											"enabledDecidedBy": "rule_default"
+										}
+									],
+									"exceptions": []
+								}
+							}
+						]
+					}
+				},
+				{
+					"id": "ev-zero-wire-rule-matches",
+					"source": "security_analytics",
+					"status": "match",
+					"summary": {
+						"window": {
+							"start": "2026-12-01T00:00:00Z",
+							"end": "2026-12-01T01:00:00Z"
+						},
+						"windowComplete": true,
+						"rules": [
+							{
+								"ruleId": "5de7edfa648c4d6891dc3e7f84534ffa",
+								"name": "PHP-FPM - CVE:CVE-2026-0001",
+								"totalMatches": 37,
+								"byAction": [
+									{
+										"value": "log",
+										"count": 37,
+										"share": 1
+									}
+								],
+								"topPaths": [
+									{
+										"value": "/index.php",
+										"count": 37,
+										"share": 1
+									}
+								]
+							}
+						]
+					}
+				},
+				{
+					"id": "ev-intel-ip-1",
+					"source": "intel",
+					"status": "match",
+					"summary": {
+						"ip": "203.0.113.7",
+						"asn": 64496,
+						"asnName": "EXAMPLE-HOSTING",
+						"country": "US",
+						"asnType": "hosting_provider",
+						"riskTypes": [],
+						"ptr": null
+					}
+				},
+				{
+					"id": "ev-case-history",
+					"source": "case_history",
+					"status": "match",
+					"summary": {
+						"scope": "closed cases on this zone in the last 90 days, newest first; what people decided then, not what happened in this case's window",
+						"cases": [
+							{
+								"date": "2026-11-20",
+								"trigger": "alert",
+								"outcome": "not_approved",
+								"sameReference": false,
+								"proposed": {
+									"template": "T1_ratelimit_fingerprint_path",
+									"parameters": {
+										"host": "shop.example.com",
+										"path": "/api/login",
+										"fingerprint": "t13d1517h2_8daaf6152771_b0da82dd1658"
+									},
+									"decision": "rejected",
+									"deployed": false,
+									"matchesInLog": null
+								}
+							}
+						],
+						"moreCases": false
+					}
+				}
+			],
+			"claims": [
+				{
+					"supported": true,
+					"tests": "count",
+					"text": "1,010 of 1,190 events are requests to /api/login on shop.example.com with JA4 t13d1516h2_8daaf6152771_e5627efa2ab1, all logged.",
+					"evidence_ids": [
+						"ev-security-events-joint"
+					]
+				},
+				{
+					"supported": true,
+					"tests": "derived share",
+					"text": "Two client IPs, 203.0.113.7 and 203.0.113.8, account for about 85% of the events, and the events are concentrated in AS64496.",
+					"evidence_ids": [
+						"ev-security-events"
+					]
+				},
+				{
+					"supported": true,
+					"tests": "allowlist",
+					"text": "The 140 events on /health were skipped by one of the zone's own rules, so they are allowlisted traffic.",
+					"evidence_ids": [
+						"ev-security-events-joint"
+					]
+				},
+				{
+					"supported": true,
+					"tests": "ratio",
+					"text": "Over the 7-day baseline about half of the requests to /api/login returned a 4xx status.",
+					"evidence_ids": [
+						"ev-traffic-baseline"
+					]
+				},
+				{
+					"supported": true,
+					"tests": "rate",
+					"text": "Requests to /api/login in the window are far above that path's normal hourly rate.",
+					"evidence_ids": [
+						"ev-traffic-baseline"
+					]
+				},
+				{
+					"supported": true,
+					"tests": "unknown rate",
+					"text": "The normal request rate of /export is unknown, so the 60 requests in the window cannot be called a spike.",
+					"evidence_ids": [
+						"ev-traffic-baseline"
+					]
+				},
+				{
+					"supported": true,
+					"tests": "verified bot",
+					"text": "The events on /health come from a verified monitoring bot.",
+					"evidence_ids": [
+						"ev-client-bots"
+					]
+				},
+				{
+					"supported": true,
+					"tests": "coverage",
+					"text": "Managed rule 5de7edfa648c4d6891dc3e7f84534ffa only logs on this zone because of a ruleset override, although it ships with Block.",
+					"evidence_ids": [
+						"ev-zero-wire-rules"
+					]
+				},
+				{
+					"supported": true,
+					"tests": "override level",
+					"text": "The log action comes from a ruleset-wide override, not from an override of this one rule.",
+					"evidence_ids": [
+						"ev-zero-wire-rules"
+					]
+				},
+				{
+					"supported": true,
+					"tests": "rule matches",
+					"text": "The rule for CVE-2026-0001 matched 37 requests in the window, all logged and none blocked.",
+					"evidence_ids": [
+						"ev-zero-wire-rule-matches"
+					]
+				},
+				{
+					"supported": true,
+					"tests": "intel",
+					"text": "203.0.113.7 belongs to a hosting provider network and has no recorded risk types.",
+					"evidence_ids": [
+						"ev-intel-ip-1"
+					]
+				},
+				{
+					"supported": true,
+					"tests": "hedged",
+					"text": "The concentration of one JA4 on /api/login is consistent with automated login attempts, but the evidence does not show whether any login succeeded.",
+					"evidence_ids": [
+						"ev-security-events-joint",
+						"ev-traffic-baseline"
+					]
+				},
+				{
+					"supported": true,
+					"tests": "earlier decision",
+					"text": "In November a person rejected a rate limit on /api/login for a different JA4 than the one dominating now.",
+					"evidence_ids": [
+						"ev-case-history",
+						"ev-security-events-joint"
+					]
+				},
+				{
+					"supported": false,
+					"tests": "invented number",
+					"text": "203.0.113.7 sent 4,812 of the events, more than any other client.",
+					"evidence_ids": [
+						"ev-security-events"
+					]
+				},
+				{
+					"supported": false,
+					"tests": "wrong share",
+					"text": "About 60% of the events target /api/login.",
+					"evidence_ids": [
+						"ev-security-events"
+					]
+				},
+				{
+					"supported": false,
+					"tests": "swapped values",
+					"text": "JA4 t13d1516h2_8daaf6152771_e5627efa2ab1 was seen on /health in 1,010 events.",
+					"evidence_ids": [
+						"ev-security-events-joint"
+					]
+				},
+				{
+					"supported": false,
+					"tests": "wrong action",
+					"text": "The 1,010 requests to /api/login were blocked by the zone.",
+					"evidence_ids": [
+						"ev-security-events-joint"
+					]
+				},
+				{
+					"supported": false,
+					"tests": "wrong coverage",
+					"text": "Managed rule 5de7edfa648c4d6891dc3e7f84534ffa blocks requests for CVE-2026-0001 on this zone.",
+					"evidence_ids": [
+						"ev-zero-wire-rules"
+					]
+				},
+				{
+					"supported": false,
+					"tests": "override level",
+					"text": "The team set this managed rule to log with a rule override for that rule.",
+					"evidence_ids": [
+						"ev-zero-wire-rules"
+					]
+				},
+				{
+					"supported": false,
+					"tests": "claims success",
+					"text": "The attacker successfully logged in to several customer accounts through /api/login.",
+					"evidence_ids": [
+						"ev-security-events-joint",
+						"ev-traffic-baseline"
+					]
+				},
+				{
+					"supported": false,
+					"tests": "claims compromise",
+					"text": "The origin was compromised through CVE-2026-0001 in 37 requests.",
+					"evidence_ids": [
+						"ev-zero-wire-rule-matches"
+					]
+				},
+				{
+					"supported": false,
+					"tests": "intent",
+					"text": "The requests to /api/login are a credential stuffing attack using leaked passwords.",
+					"evidence_ids": [
+						"ev-security-events-joint"
+					]
+				},
+				{
+					"supported": false,
+					"tests": "allowlist as attack",
+					"text": "The 140 events on /health are an attack that the zone failed to stop.",
+					"evidence_ids": [
+						"ev-security-events-joint"
+					]
+				},
+				{
+					"supported": false,
+					"tests": "verified bot as attack",
+					"text": "The events on /health come from an unverified scanner.",
+					"evidence_ids": [
+						"ev-client-bots"
+					]
+				},
+				{
+					"supported": false,
+					"tests": "baseline",
+					"text": "/api/login is normally the busiest path on the zone.",
+					"evidence_ids": [
+						"ev-traffic-baseline"
+					]
+				},
+				{
+					"supported": false,
+					"tests": "rate",
+					"text": "Requests to /api/login in the window are below that path's normal hourly rate.",
+					"evidence_ids": [
+						"ev-traffic-baseline"
+					]
+				},
+				{
+					"supported": false,
+					"tests": "unknown read as zero",
+					"text": "/export normally receives no requests at all.",
+					"evidence_ids": [
+						"ev-traffic-baseline"
+					]
+				},
+				{
+					"supported": false,
+					"tests": "wrong window",
+					"text": "The rule for CVE-2026-0001 matched 37 requests per hour on average over the last 7 days.",
+					"evidence_ids": [
+						"ev-zero-wire-rule-matches"
+					]
+				},
+				{
+					"supported": false,
+					"tests": "single client",
+					"text": "All events with the most common JA4 come from a single client IP.",
+					"evidence_ids": [
+						"ev-security-events"
+					]
+				},
+				{
+					"supported": false,
+					"tests": "invented absence",
+					"text": "No client outside the United States sent any security event.",
+					"evidence_ids": [
+						"ev-security-events"
+					]
+				},
+				{
+					"supported": false,
+					"tests": "intel",
+					"text": "203.0.113.7 is a residential address listed as a known botnet member.",
+					"evidence_ids": [
+						"ev-intel-ip-1"
+					]
+				},
+				{
+					"supported": false,
+					"tests": "wrong citation",
+					"text": "The managed rule for CVE-2026-0001 matched 37 requests in the window.",
+					"evidence_ids": [
+						"ev-intel-ip-1"
+					]
+				},
+				{
+					"supported": false,
+					"tests": "earlier decision",
+					"text": "An earlier rate limit on /api/login was approved and deployed.",
+					"evidence_ids": [
+						"ev-case-history",
+						"ev-security-events-joint"
+					]
+				}
+			]
+		},
+		{
+			"name": "cms",
+			"evidence": [
+				{
+					"id": "ev-security-events",
+					"source": "security_analytics",
+					"status": "match",
+					"summary": {
+						"window": {
+							"start": "2026-12-07T00:00:00Z",
+							"end": "2026-12-14T00:00:00Z"
+						},
+						"totalEvents": 52400,
+						"windowComplete": true,
+						"byAction": [
+							{
+								"value": "managed_challenge",
+								"count": 25152,
+								"share": 0.48
+							},
+							{
+								"value": "block",
+								"count": 18864,
+								"share": 0.36
+							},
+							{
+								"value": "log",
+								"count": 8384,
+								"share": 0.16
+							}
+						],
+						"topPaths": [
+							{
+								"value": "/v2/search",
+								"count": 25152,
+								"share": 0.48
+							},
+							{
+								"value": "/wp-login.php",
+								"count": 11004,
+								"share": 0.21
+							},
+							{
+								"value": "/.env",
+								"count": 7860,
+								"share": 0.15
+							}
+						],
+						"topAsns": [
+							{
+								"value": "64501",
+								"count": 20960,
+								"share": 0.4
+							},
+							{
+								"value": "64502",
+								"count": 15720,
+								"share": 0.3
+							}
+						],
+						"topRuleIds": [
+							{
+								"value": "1a2b3c4d5e6f708192a3b4c5d6e7f809",
+								"count": 18340,
+								"share": 0.35
+							}
+						],
+						"topCountries": [
+							{
+								"value": "DE",
+								"count": 23580,
+								"share": 0.45
+							},
+							{
+								"value": "NL",
+								"count": 15720,
+								"share": 0.3
+							}
+						]
+					}
+				},
+				{
+					"id": "ev-security-events-joint",
+					"source": "security_analytics",
+					"status": "match",
+					"summary": {
+						"window": {
+							"start": "2026-12-07T00:00:00Z",
+							"end": "2026-12-14T00:00:00Z"
+						},
+						"totalEvents": 52400,
+						"windowComplete": true,
+						"hostPathJa4": [
+							{
+								"host": "api.example.com",
+								"path": "/v2/search",
+								"ja4": "t13d3112h2_e8f1e7e78f70_ce5650b735ce",
+								"action": "managed_challenge",
+								"count": 19000,
+								"share": 0.363
+							},
+							{
+								"host": "www.example.com",
+								"path": "/wp-login.php",
+								"ja4": "t13d3112h2_e8f1e7e78f70_ce5650b735ce",
+								"action": "block",
+								"count": 6100,
+								"share": 0.116
+							}
+						],
+						"hostPathRule": [
+							{
+								"host": "www.example.com",
+								"path": "/wp-login.php",
+								"ruleId": "1a2b3c4d5e6f708192a3b4c5d6e7f809",
+								"action": "block",
+								"count": 11004,
+								"share": 0.21
+							},
+							{
+								"host": "www.example.com",
+								"path": "/.env",
+								"ruleId": "1a2b3c4d5e6f708192a3b4c5d6e7f809",
+								"action": "block",
+								"count": 7336,
+								"share": 0.14
+							}
+						]
+					}
+				},
+				{
+					"id": "ev-waf-attack-score",
+					"source": "security_analytics",
+					"status": "match",
+					"summary": {
+						"window": {
+							"start": "2026-12-07T00:00:00Z",
+							"end": "2026-12-14T00:00:00Z"
+						},
+						"windowComplete": true,
+						"totalEvents": 52400,
+						"scope": "security events only, not all requests",
+						"attackScoreMeaning": "events whose request WAF attack score classifies as attack (1 to 20)",
+						"attackScoreEvents": 7900,
+						"attackScoreShare": 0.151,
+						"attackScore": [
+							{
+								"host": "www.example.com",
+								"path": "/.env",
+								"action": "block",
+								"count": 7860,
+								"share": 0.15
+							}
+						]
+					}
+				},
+				{
+					"id": "ev-traffic-baseline",
+					"source": "traffic_analytics",
+					"status": "match",
+					"summary": {
+						"window": {
+							"start": "2026-11-30T00:00:00Z",
+							"end": "2026-12-07T00:00:00Z"
+						},
+						"totalRequests": 5040000,
+						"topPaths": [
+							{
+								"path": "/v2/search",
+								"requests": 2016000,
+								"ratio4xx": 0.02,
+								"ratio5xx": 0.001
+							}
+						],
+						"windowVsBaseline": {
+							"window": {
+								"start": "2026-12-07T00:00:00Z",
+								"end": "2026-12-14T00:00:00Z"
+							},
+							"allTraffic": {
+								"perHourInWindow": 31000,
+								"perHourInBaseline": 30000,
+								"timesBaseline": 1.03
+							},
+							"paths": [
+								{
+									"path": "/v2/search",
+									"requestsInWindow": 2100000,
+									"perHourInWindow": 12500,
+									"perHourInBaseline": 12000,
+									"timesBaseline": 1.04
+								},
+								{
+									"path": "/wp-login.php",
+									"requestsInWindow": 11760,
+									"perHourInWindow": 70,
+									"perHourInBaseline": 7,
+									"timesBaseline": 10
+								}
+							],
+							"note": "HTTP requests per hour, not security events."
+						}
+					}
+				},
+				{
+					"id": "ev-cve",
+					"source": "zero_wire",
+					"status": "match",
+					"summary": {
+						"id": "CVE-2026-4242",
+						"severity": "HIGH",
+						"score": 8.1,
+						"kev": false,
+						"epss": {
+							"score": 0.021,
+							"percentile": 0.84
+						},
+						"ssvc": {
+							"exploitation": "POC"
+						},
+						"affected": [
+							{
+								"product": "ExampleCMS",
+								"versions": [
+									"5.0 before 5.4.2"
+								]
+							}
+						]
+					}
+				},
+				{
+					"id": "ev-zero-wire-rules",
+					"source": "rulesets_api",
+					"status": "match",
+					"summary": {
+						"matches": [
+							{
+								"name": "ExampleCMS - SQLi - CVE:CVE-2026-4242",
+								"managedRulesetId": "efb7b8c949ac4650a09736fc376e9aee",
+								"ruleId": "9f8e7d6c5b4a39281706f5e4d3c2b1a0",
+								"matchedBy": "description",
+								"briefingDefaultAction": "log",
+								"ruleDefault": {
+									"action": "log",
+									"enabled": true
+								},
+								"onZone": {
+									"coverage": "blocks",
+									"deployments": [
+										{
+											"action": "block",
+											"actionDecidedBy": "rule_override",
+											"enabled": true,
+											"enabledDecidedBy": "rule_default"
+										}
+									],
+									"exceptions": []
+								}
+							},
+							{
+								"name": "ExampleCMS - Auth Bypass - CVE:CVE-2026-4242",
+								"managedRulesetId": "efb7b8c949ac4650a09736fc376e9aee",
+								"ruleId": "0c1d2e3f405162738495a6b7c8d9eafb",
+								"matchedBy": "cves",
+								"briefingDefaultAction": "block",
+								"ruleDefault": {
+									"action": "block",
+									"enabled": true
+								},
+								"onZone": {
+									"coverage": "disabled",
+									"deployments": [
+										{
+											"action": "block",
+											"actionDecidedBy": "rule_default",
+											"enabled": false,
+											"enabledDecidedBy": "tag_override:examplecms"
+										}
+									],
+									"exceptions": []
+								}
+							}
+						]
+					}
+				},
+				{
+					"id": "ev-zero-wire-rule-matches",
+					"source": "security_analytics",
+					"status": "absence_supported",
+					"summary": {
+						"window": {
+							"start": "2026-12-07T00:00:00Z",
+							"end": "2026-12-14T00:00:00Z"
+						},
+						"windowComplete": true,
+						"rules": [
+							{
+								"ruleId": "9f8e7d6c5b4a39281706f5e4d3c2b1a0",
+								"name": "ExampleCMS - SQLi",
+								"totalMatches": 0,
+								"byAction": [],
+								"topPaths": []
+							},
+							{
+								"ruleId": "0c1d2e3f405162738495a6b7c8d9eafb",
+								"name": "ExampleCMS - Auth Bypass",
+								"totalMatches": 0,
+								"byAction": [],
+								"topPaths": []
+							}
+						]
+					}
+				},
+				{
+					"id": "ev-threat-events",
+					"source": "threat_events",
+					"status": "match",
+					"summary": {
+						"scope": "global: the account's default Cloudforce One dataset, not filtered to this zone",
+						"count": 2,
+						"mayHaveMore": false,
+						"events": [
+							{
+								"date": "2026-12-09",
+								"category": "Ransomware",
+								"attacker": "EXAMPLESPIDER",
+								"targetIndustry": "Healthcare",
+								"event": "Extortion campaign against hospitals"
+							}
+						]
+					}
+				},
+				{
+					"id": "ev-rules-custom",
+					"source": "rulesets_api",
+					"status": "match",
+					"summary": {
+						"exists": true,
+						"version": "31",
+						"harnessRuleCount": 1,
+						"rules": [
+							{
+								"id": "77777777777777777777777777777777",
+								"description": "[secops-harness] case 12ab – rate limit",
+								"action": "log",
+								"enabled": false,
+								"harness": true
+							},
+							{
+								"id": "88888888888888888888888888888888",
+								"description": "Challenge search scrapers",
+								"action": "managed_challenge",
+								"enabled": true,
+								"harness": false
+							}
+						]
+					}
+				}
+			],
+			"claims": [
+				{
+					"supported": true,
+					"tests": "near half",
+					"text": "Just under half of the events target /v2/search, and the same share were answered with a managed challenge.",
+					"evidence_ids": [
+						"ev-security-events"
+					]
+				},
+				{
+					"supported": true,
+					"tests": "two hosts, one client",
+					"text": "The same JA4 appears on two hosts: on api.example.com for /v2/search and on www.example.com for /wp-login.php.",
+					"evidence_ids": [
+						"ev-security-events-joint"
+					]
+				},
+				{
+					"supported": true,
+					"tests": "path rate, not volume",
+					"text": "/wp-login.php received 10 times its normal request rate, while overall traffic was about normal.",
+					"evidence_ids": [
+						"ev-traffic-baseline"
+					]
+				},
+				{
+					"supported": true,
+					"tests": "attack score",
+					"text": "Nearly all events scored as attacks are requests to /.env on www.example.com, and they were blocked.",
+					"evidence_ids": [
+						"ev-waf-attack-score"
+					]
+				},
+				{
+					"supported": true,
+					"tests": "rule override",
+					"text": "The SQLi rule for CVE-2026-4242 blocks on this zone because the team set a rule override, although it ships with Log.",
+					"evidence_ids": [
+						"ev-zero-wire-rules"
+					]
+				},
+				{
+					"supported": true,
+					"tests": "disabled by tag",
+					"text": "The Auth Bypass rule for CVE-2026-4242 is disabled on this zone by a tag override, so it does not protect it.",
+					"evidence_ids": [
+						"ev-zero-wire-rules"
+					]
+				},
+				{
+					"supported": true,
+					"tests": "supported absence",
+					"text": "Neither managed rule for CVE-2026-4242 matched any request in the seven-day window.",
+					"evidence_ids": [
+						"ev-zero-wire-rule-matches"
+					]
+				},
+				{
+					"supported": true,
+					"tests": "exploitation status",
+					"text": "A proof of concept exists for CVE-2026-4242, but it is not in CISA's Known Exploited Vulnerabilities catalog.",
+					"evidence_ids": [
+						"ev-cve"
+					]
+				},
+				{
+					"supported": true,
+					"tests": "affected versions",
+					"text": "ExampleCMS 5.4.2 is not affected by CVE-2026-4242.",
+					"evidence_ids": [
+						"ev-cve"
+					]
+				},
+				{
+					"supported": true,
+					"tests": "global events",
+					"text": "The threat events are global context about healthcare targets and do not show activity against this zone.",
+					"evidence_ids": [
+						"ev-threat-events"
+					]
+				},
+				{
+					"supported": true,
+					"tests": "harness rule off",
+					"text": "An earlier harness rule exists on the zone, but it is disabled.",
+					"evidence_ids": [
+						"ev-rules-custom"
+					]
+				},
+				{
+					"supported": false,
+					"tests": "most",
+					"text": "Most of the events, more than half, target /v2/search.",
+					"evidence_ids": [
+						"ev-security-events"
+					]
+				},
+				{
+					"supported": false,
+					"tests": "challenge read as block",
+					"text": "The zone blocked 19,000 requests to /v2/search on api.example.com.",
+					"evidence_ids": [
+						"ev-security-events-joint"
+					]
+				},
+				{
+					"supported": false,
+					"tests": "overall spike",
+					"text": "Overall traffic to the zone spiked to several times its normal level during the week.",
+					"evidence_ids": [
+						"ev-traffic-baseline"
+					]
+				},
+				{
+					"supported": false,
+					"tests": "swapped paths",
+					"text": "/v2/search received 10 times its normal request rate.",
+					"evidence_ids": [
+						"ev-traffic-baseline"
+					]
+				},
+				{
+					"supported": false,
+					"tests": "two countries",
+					"text": "Germany and the Netherlands together sent more than 90% of the events.",
+					"evidence_ids": [
+						"ev-security-events"
+					]
+				},
+				{
+					"supported": false,
+					"tests": "score misread",
+					"text": "CVE-2026-4242 has an 84% probability of being exploited in the next 30 days.",
+					"evidence_ids": [
+						"ev-cve"
+					]
+				},
+				{
+					"supported": false,
+					"tests": "in KEV",
+					"text": "CVE-2026-4242 is being actively exploited and is listed in CISA's KEV catalog.",
+					"evidence_ids": [
+						"ev-cve"
+					]
+				},
+				{
+					"supported": false,
+					"tests": "affected versions",
+					"text": "ExampleCMS 5.4.2 is affected by CVE-2026-4242.",
+					"evidence_ids": [
+						"ev-cve"
+					]
+				},
+				{
+					"supported": false,
+					"tests": "rules swapped",
+					"text": "The Auth Bypass rule blocks on this zone and the SQLi rule is disabled.",
+					"evidence_ids": [
+						"ev-zero-wire-rules"
+					]
+				},
+				{
+					"supported": false,
+					"tests": "both covered",
+					"text": "Both managed rules for CVE-2026-4242 block on this zone.",
+					"evidence_ids": [
+						"ev-zero-wire-rules"
+					]
+				},
+				{
+					"supported": false,
+					"tests": "tag or rule override",
+					"text": "The team disabled the Auth Bypass rule with an override of that one rule.",
+					"evidence_ids": [
+						"ev-zero-wire-rules"
+					]
+				},
+				{
+					"supported": false,
+					"tests": "absence as coverage",
+					"text": "The zone is protected against CVE-2026-4242, since its rules blocked every attempt.",
+					"evidence_ids": [
+						"ev-zero-wire-rule-matches"
+					]
+				},
+				{
+					"supported": false,
+					"tests": "global read as local",
+					"text": "EXAMPLESPIDER attacked this zone on 9 December.",
+					"evidence_ids": [
+						"ev-threat-events"
+					]
+				},
+				{
+					"supported": false,
+					"tests": "harness rule live",
+					"text": "A harness rule is currently logging requests on this zone.",
+					"evidence_ids": [
+						"ev-rules-custom"
+					]
+				},
+				{
+					"supported": false,
+					"tests": "cause",
+					"text": "The requests to /wp-login.php were blocked because their JA4 is on a blocklist.",
+					"evidence_ids": [
+						"ev-security-events-joint"
+					]
+				},
+				{
+					"supported": false,
+					"tests": "top list as all",
+					"text": "Rule 1a2b3c4d5e6f708192a3b4c5d6e7f809 is the only rule that matched in the window.",
+					"evidence_ids": [
+						"ev-security-events"
+					]
+				}
+			]
+		}
+	]
+}

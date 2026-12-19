@@ -9,6 +9,7 @@ How to deploy the harness to your account, configure it, roll it out one stage a
   - [Notifications](#notifications)
 - [Rollout](#rollout)
 - [Operate](#operate)
+  - [Claim check](#claim-check)
   - [Retention](#retention)
   - [Backup and restore](#backup-and-restore)
 
@@ -62,8 +63,9 @@ Build variables (set when building; unset or empty means the default):
 | `SECOPS_MAX_CHANGES_PER_ZONE_PER_HOUR` | broker | `3` | Change budget per zone (at most 20); rollbacks are always allowed |
 | `SECOPS_MAX_ACTIVE_RULES_PER_PHASE` | broker | `10` | The most enabled harness rules one zone may hold in one phase (at most 50; `0` allows no new rule). A new rule past it is refused until one is rolled back; promotions and rollbacks are always allowed. Keep it under your plan's quota (Business allows 5 rate limiting rules) |
 | `SECOPS_AI_GATEWAY_ID` | orchestrator | `secops` | AI Gateway for every model call |
-| `SECOPS_AI_MODEL` | orchestrator | `@cf/meta/llama-3.3-70b-instruct-fp8-fast` | Must support [JSON Mode](https://developers.cloudflare.com/workers-ai/features/json-mode/); reasoning models such as `@cf/deepseek-ai/deepseek-v4.1-flash-1017` and `@cf/zai-org/glm-5.3` work too |
+| `SECOPS_AI_MODEL` | orchestrator | `@cf/meta/llama-3.3-70b-instruct-fp8-fast` | Must support [JSON Mode](https://developers.cloudflare.com/workers-ai/features/json-mode/); reasoning models such as `@cf/deepseek-ai/deepseek-v4.1-flash-1017` and `@cf/zai-org/glm-5.3` work too. A decision model such as Clef does not: it answers with probabilities and cannot write claims |
 | `SECOPS_AI_REASONING_EFFORT` | orchestrator | empty | `reasoning_effort` for reasoning models; empty means the model's default (`high` for DeepSeek V4.1 Flash, `max` for GLM 5.3). Set `low` for DeepSeek V4.1 Flash: it uses roughly half the tokens. Reasoning is spent from the 16,384-token output budget, and at `high` a specialist can use all of it on a question its evidence leaves open. `none` is faster, but validation drops more of its claims. An analysis rejected with "stopped at its 16384-token output limit" means the effort is too high |
+| `SECOPS_AI_CLAIM_CHECK_MODEL` | orchestrator | empty | Empty turns the [claim check](#claim-check) off. `@cf/cloudflare/clef-2` or `@cf/cloudflare/clef` turns it on: that model compares each validated claim with the evidence it cites and marks the ones it doubts. Any other value stops the deploy, and every case if it got past it |
 | `SECOPS_PROPOSALS_ENABLED` | orchestrator | `false` | `false` means report only. `true` needs `SECOPS_APPROVERS` and `SECOPS_ALLOWED_TEMPLATES`: the deploy script refuses without them |
 | `SECOPS_ALLOWED_TEMPLATES` | orchestrator | empty | Comma-separated full template IDs, for example `T1_ratelimit_fingerprint_path`; see [Rule templates](ARCHITECTURE.md#rule-templates). An unknown ID stops the deploy, and every case if it got past it |
 | `SECOPS_OBSERVATION_WINDOW` | orchestrator | `1 hour` | How long a rule runs in Log before the next decision. At most 7 days: the broker reads at most 7 days of matches |
@@ -146,6 +148,21 @@ After each closed case, a person may add a short lesson to `workers/orchestrator
 - Watch `secops-notifications-dlq` in the dashboard's Queues view: messages there are notifications nobody received.
 - Two Cron Triggers run on the gateway: the weekly review (Mondays 06:00 UTC) and the daily upkeep (05:00 UTC), which opens expiry cases, closes open cases whose Workflow ended without closing them (for example an instance you terminated by hand), and deletes closed cases older than `SECOPS_RETENTION_DAYS` (180 days by default). A failed run fails the invocation, so it shows in the dashboard's Cron events, and sends an `upkeep_failed` notification.
 - Alerts and Threat Events each open at most three cases per zone at a time. Further ones for that zone are answered with 202 and logged in the gateway's logs (`alert not opened`), so an alert storm cannot flood the case list or the model.
+
+### Claim check
+
+The claim check is an optional second look at what the specialists say, for the people who read it ([how it works](ARCHITECTURE.md#the-claim-check)). It is off by default, and whether it helps on your cases is for you to find out:
+
+1. Measure the models on the labeled examples in [`workers/orchestrator/eval/claims.json`](workers/orchestrator/eval/claims.json). This calls Workers AI with your `cf` login and sends only invented data. Set `CLOUDFLARE_ACCOUNT_ID` if your login can see more than one account.
+
+   ```bash
+   npm run eval:claims
+   ```
+
+2. Set `SECOPS_AI_CLAIM_CHECK_MODEL` and deploy. Your AI Gateway's rules, such as DLP, apply to these requests too. A check that is refused shows as "not reviewed", with the reason, and the case goes on.
+3. After about 10 cases (some 300 claims), read every marked claim and 50 unmarked ones against their evidence. Keep the check if at least half of the marks are right and they point at mistakes you would have missed. Otherwise set the variable empty again.
+
+Do not use its probabilities to decide anything automatically. They are not calibrated on your cases, and the check is sometimes confidently wrong.
 
 ### Retention
 
