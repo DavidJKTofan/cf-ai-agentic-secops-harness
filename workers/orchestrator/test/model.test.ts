@@ -95,6 +95,11 @@ describe("callModel", () => {
 		await expect(callModel({ run: empty }, "g", "m", traffic, input())).rejects.toThrow(/output limit/);
 	});
 
+	it("keeps the output budget within what the default model accepts", () => {
+		// Workers AI refuses a max_completion_tokens above Llama 3.3's 24,000-token context (error 8007).
+		expect(MAX_COMPLETION_TOKENS).toBeLessThanOrEqual(24_000);
+	});
+
 	it("propagates model failures so the step can retry", async () => {
 		const run = vi.fn().mockRejectedValue(new Error("3040: capacity"));
 		await expect(callModel({ run }, "g", "m", traffic, input())).rejects.toThrow("capacity");
