@@ -3,9 +3,11 @@
 // stays visible next to the label (as a title) for search and for the glossary.
 import {
 	AWAITING_DECISION,
+	CLAIM_DOUBT_BELOW,
 	type CaseOutcome,
 	type CaseStatus,
 	type CaseTrigger,
+	type ClaimCheck,
 	type Classification,
 	type EvidenceStatus,
 	type Proposal,
@@ -91,6 +93,12 @@ export const EVIDENCE_STATUS: Record<EvidenceStatus, { label: string; tone: Tone
 export function evidenceBadge(status: EvidenceStatus): SafeHtml {
 	const s = EVIDENCE_STATUS[status];
 	return html`<span class="${`badge ${s.tone === "neutral" ? "" : s.tone}`}" title="${status}">${s.label}</span>`;
+}
+
+/** A claim the claim check doubts: the only result of it the UI points out. */
+export function isDoubtful(claim: { check?: ClaimCheck }): boolean {
+	const p = claim.check?.supported;
+	return typeof p === "number" && p < CLAIM_DOUBT_BELOW;
 }
 
 /** "3m ago", "2h ago", "4d ago", from the render time. */

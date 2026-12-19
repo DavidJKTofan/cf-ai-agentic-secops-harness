@@ -2,6 +2,7 @@
 // every later step (and every replay) sees the same values. Invalid values fail that
 // step loudly instead of surfacing later at step.sleep() or waitForEvent().
 import { HARNESS_PREFIX, TEMPLATE_IDS, parseDuration, type DurationString, type TemplateId } from "@secops/shared";
+import { CLAIM_CHECK_MODELS } from "./analyze/claim-check.ts";
 import { T1_DEFAULTS } from "./propose/templates/t1.ts";
 import type { RateLimitSettings } from "./propose/templates/types.ts";
 
@@ -18,6 +19,8 @@ export interface CaseSettings {
 	aiModel: string;
 	/** `reasoning_effort` for reasoning models; "" leaves the model's default. */
 	aiReasoningEffort: string;
+	/** The decision model that looks at validated claims again; "" turns the claim check off. */
+	aiClaimCheckModel: string;
 	prefix: string;
 	/** T1's rate limit: requests per period, the period and the mitigation timeout. */
 	t1: RateLimitSettings;
@@ -34,6 +37,7 @@ export interface CaseEnvVars {
 	AI_GATEWAY_ID?: string;
 	AI_MODEL?: string;
 	AI_REASONING_EFFORT?: string;
+	AI_CLAIM_CHECK_MODEL?: string;
 	T1_REQUESTS?: string;
 	T1_PERIOD?: string;
 	T1_TIMEOUT?: string;
@@ -91,6 +95,10 @@ export function readCaseSettings(env: CaseEnvVars): CaseSettings {
 	if (reasoningEffort && !REASONING_EFFORTS.includes(reasoningEffort)) {
 		throw new Error(`AI_REASONING_EFFORT must be empty or one of: ${REASONING_EFFORTS.join(", ")}`);
 	}
+	const claimCheckModel = env.AI_CLAIM_CHECK_MODEL?.trim() ?? "";
+	if (claimCheckModel && !(CLAIM_CHECK_MODELS as readonly string[]).includes(claimCheckModel)) {
+		throw new Error(`AI_CLAIM_CHECK_MODEL must be empty (off) or one of: ${CLAIM_CHECK_MODELS.join(", ")}`);
+	}
 	return {
 		proposalsEnabled: env.PROPOSALS_ENABLED === "true",
 		allowedTemplates: [...new Set(allowed)],
@@ -104,6 +112,7 @@ export function readCaseSettings(env: CaseEnvVars): CaseSettings {
 		aiGatewayId: env.AI_GATEWAY_ID?.trim() || "secops",
 		aiModel: env.AI_MODEL?.trim() || "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
 		aiReasoningEffort: reasoningEffort,
+		aiClaimCheckModel: claimCheckModel,
 		prefix: HARNESS_PREFIX,
 		t1,
 	};

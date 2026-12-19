@@ -40,6 +40,10 @@ const problems = [];
 const templates = env("SECOPS_ALLOWED_TEMPLATES").split(",").map((t) => t.trim()).filter(Boolean);
 const unknown = templates.filter((t) => !TEMPLATE_IDS.includes(t));
 if (unknown.length > 0) problems.push(`SECOPS_ALLOWED_TEMPLATES has unknown template IDs: ${unknown.join(", ")} (known: ${TEMPLATE_IDS.join(", ")}).`);
+// Kept in step with CLAIM_CHECK_MODELS in workers/orchestrator/src/analyze/claim-check.ts (the architecture test checks).
+const CLAIM_CHECK_MODELS = ["@cf/cloudflare/clef-2", "@cf/cloudflare/clef"];
+const claimCheck = env("SECOPS_AI_CLAIM_CHECK_MODEL");
+if (claimCheck && !CLAIM_CHECK_MODELS.includes(claimCheck)) problems.push(`SECOPS_AI_CLAIM_CHECK_MODEL must be empty (off) or one of: ${CLAIM_CHECK_MODELS.join(", ")}. Any other value fails every case.`);
 if (env("SECOPS_PROPOSALS_ENABLED") === "true") {
 	if (!env("SECOPS_APPROVERS")) problems.push("SECOPS_PROPOSALS_ENABLED is true but SECOPS_APPROVERS is empty: every Access user could approve WAF changes. List the approvers' emails.");
 	if (templates.length === 0) problems.push("SECOPS_PROPOSALS_ENABLED is true but SECOPS_ALLOWED_TEMPLATES is empty: no case could ever propose a rule.");

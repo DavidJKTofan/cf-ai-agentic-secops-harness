@@ -18,6 +18,7 @@ npm ci
 npm run check          # typecheck, lint (type-aware oxlint), tests: run before you finish
 npm run dev            # all three Workers locally; gateway on http://localhost:5173
 npm run deploy:dry-run # builds and checks every Worker; uploads nothing
+npm run eval:claims    # by hand only: measures the claim check on labeled examples (calls Workers AI)
 ```
 
 The project uses the [`cf` CLI](https://developers.cloudflare.com/cf/) and a `cloudflare.config.ts` per Worker, not Wrangler. `npm run types` generates each Worker's `Env` (`cf workers types`): never write `Env` by hand. Wrangler is used only where `cf` has no command yet (D1 export).
@@ -27,10 +28,11 @@ The project uses the [`cf` CLI](https://developers.cloudflare.com/cf/) and a `cl
 `test/architecture` enforces most of these against the built configuration. Never weaken a test to make a change pass.
 
 - **The privilege split.** Only the broker holds API tokens. The orchestrator has no secrets, no routes and no direct network access. The gateway binds only to the orchestrator, the orchestrator only to the broker. No Worker imports another Worker's code.
-- **Only the orchestrator talks to AI.** It alone has the `AI` binding, and [`analyze/model.ts`](workers/orchestrator/src/analyze/model.ts) is its only model call: JSON Mode through AI Gateway, no tools. Never give the gateway or the broker an `AI` binding.
+- **Only the orchestrator talks to AI.** It alone has the `AI` binding, and [`analyze/model.ts`](workers/orchestrator/src/analyze/model.ts) makes every model call, through AI Gateway and with no tools: the specialists (JSON Mode), and the optional claim check (Clef, typed yes/no questions). Never give the gateway or the broker an `AI` binding.
 - **Prompts hold the case context and evidence facts only** (ID, source, status, redacted summary), never `env`, tokens, emails, notes or raw responses. A new evidence source, summary field or context field is new data sent to a model and logged by AI Gateway: add only what a claim needs, and update [What the model sees](ARCHITECTURE.md#what-the-model-sees) and `orchestrator/test/model.test.ts` with it.
 - **Facts before models.** Code collects and computes; a model only reads. Anything that is a count, a rate, a comparison or a lookup is worked out in a collector and put in the summary, never left for a prompt to ask for.
 - **An earlier case is context, never proof.** `ev-case-history` holds outcomes and people's decisions: no earlier classification, claim, note, reason or identity. `validate.ts` drops a claim that rests on it alone and takes no template parameter from it.
+- **The claim check only advises.** It may mark a claim for the reader. It never drops one, never touches the classification, a candidate, a proposal or the outcome, and never fails a case. Do not build a gate on its probabilities: they are not calibrated on this harness's cases. Run `npm run eval:claims` before you change its model, questions or definitions, and never tune against the `cms` set.
 - **Models never write rules.** A new kind of change is a template in `propose/templates/`, its parameters in `catalog.ts`, and the keys it needs in the broker's `policy.ts`. Code renders every expression.
 - **One write path.** [`write.ts`](workers/cf-api/src/write.ts) sends every write: POST or PATCH, never PUT or DELETE, only harness rules, only with a valid signed approval for the exact request, after a matching dry run.
 - **`not_checked` is not `no_match`.** A source that could not be read is recorded as `not_checked` with the reason, never dropped.

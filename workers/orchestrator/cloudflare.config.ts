@@ -47,6 +47,9 @@ export default defineConfig({
 			AI_MODEL: bindings.text(setting("SECOPS_AI_MODEL", "@cf/meta/llama-3.3-70b-instruct-fp8-fast")),
 			// reasoning_effort for reasoning models (DeepSeek V4.1, GLM 5.3), for example "low". Empty: the model's default.
 			AI_REASONING_EFFORT: bindings.text(setting("SECOPS_AI_REASONING_EFFORT", "")),
+			// A decision model that compares each validated claim with the evidence it cites, for example
+			// "@cf/cloudflare/clef-2". Advice for the reader only. Empty: off, and no second model sees anything.
+			AI_CLAIM_CHECK_MODEL: bindings.text(setting("SECOPS_AI_CLAIM_CHECK_MODEL", "")),
 			PROPOSALS_ENABLED: bindings.text(setting("SECOPS_PROPOSALS_ENABLED", "false")),
 			// Comma-separated template IDs, for example "T1_ratelimit_fingerprint_path". Empty: none.
 			ALLOWED_TEMPLATES: bindings.text(setting("SECOPS_ALLOWED_TEMPLATES", "")),

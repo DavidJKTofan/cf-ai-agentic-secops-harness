@@ -18,6 +18,7 @@
 		"test:watch": "vp test",
 		"lint": "npm run lint --workspaces --if-present",
 		"check": "npm run typecheck && npm run lint && npm test",
+		"eval:claims": "node scripts/eval-claim-check.mjs",
 		"deploy": "node scripts/deploy.mjs",
 		"deploy:dry-run": "node scripts/deploy.mjs --dry-run"
 	},
