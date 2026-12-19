@@ -100,6 +100,12 @@ npx vitest run test/ui.test.ts -t "Zero Wire form"
 
 Its JSON API, for scripts and agents, is at `/cdn-cgi/local/explorer/api`. Edits there change only local data, never your account.
 
+**Every specialist fails locally.** The case page shows the reason after `model call failed:`.
+
+- `Binding AI needs to be run remotely`: the `AI` binding in `workers/orchestrator/cloudflare.config.ts` has lost `dev: { remote: true }`. The dev server prints "Establishing remote connection" either way, so that line proves nothing.
+- `2001: Please configure AI Gateway`: the account has no AI Gateway with the name in `SECOPS_AI_GATEWAY_ID` (`secops` by default). Set the variable when you run `npm run dev`.
+- `<!DOCTYPE html>…`, a Cloudflare block page for `<subdomain>.workers.dev`: the account's own WAF blocked the dev tooling's preview, `secops-orchestrator.<subdomain>.workers.dev`. The prompt is not the cause when a one-line prompt is blocked too. Find the rule by that host in the account's security events (`firewallEventsAdaptive` in the GraphQL API, at account level). Two rules of the Cloudflare Managed Ruleset, both off by default, have blocked every call so far: `Anomaly:Header:User-Agent - Missing` (`7deac62381044a1a91c2dd4a4d048ece`), because the tooling sends no such header, and then `XSS, HTML Injection` (`882b37d6bd5f4bf2a3cdb374d503ded0`), which matches the request body of every specialist. With an exception for both, the calls pass, attack paths in the evidence included. A block hides the rules after it, so look again after each exception. Only the account's owner can decide on an exception for that host. Never reword a prompt or patch the tooling to get past the block.
+
 ## Writing docs
 
 Short, plain sentences. Name the file, setting or evidence ID exactly. Say what the harness does, not what it might do. Keep every Markdown file accurate (README.md, DEPLOYMENT.md, ARCHITECTURE.md and this file): update them in the same change as the code they describe, and check them before you finish.

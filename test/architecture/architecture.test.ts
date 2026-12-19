@@ -109,6 +109,10 @@ describe("privilege split (resolved build configuration)", () => {
 		}
 	});
 
+	it("connects the AI binding to Workers AI in local development, which has no simulation of it", () => {
+		expect(configs.orchestrator.env.AI).toMatchObject({ type: "ai", dev: { remote: true } });
+	});
+
 	it("uses the same harness prefix in the broker as in @secops/shared", () => {
 		expect(text(configs.broker, "HARNESS_PREFIX")).toBe(HARNESS_PREFIX);
 	});
