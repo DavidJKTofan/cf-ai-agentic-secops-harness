@@ -73,11 +73,33 @@ function read(request, body, sourceVersion = null) {
 
 const EVENT_DIMENSIONS = ["action", "source", "ruleId", "clientIP", "clientAsn", "clientCountryName", "clientRequestHTTPHost", "clientRequestPath", "ja4"];
 
+/** Dimensions read in a top list's rows besides its own, as in SECURITY_EVENT_TOP_DETAILS. */
+const TOP_DETAILS = { ruleId: ["source"] };
+
 /** The joint groupings, as in SECURITY_EVENT_JOINT_GROUPS. */
 const JOINT_GROUPS = {
 	hostPathJa4: ["clientRequestHTTPHost", "clientRequestPath", "ja4", "action"],
-	hostPathRule: ["clientRequestHTTPHost", "clientRequestPath", "ruleId", "action"],
+	hostPathRule: ["clientRequestHTTPHost", "clientRequestPath", "ruleId", "source", "action"],
 };
+
+/** The dimensions ruleMatches groups by, as in RULE_MATCHES_QUERY. */
+const RULE_MATCH_DIMENSIONS = ["action", "clientAsn", "clientCountryName", "clientRequestPath"];
+
+/** The top `limit` combinations of `dims` in scenario rows, most events first. */
+function groupBy(rows, dims, limit) {
+	const counts = new Map();
+	for (const r of rows) {
+		const key = JSON.stringify(dims.map((d) => r.dimensions?.[d] ?? null));
+		counts.set(key, (counts.get(key) ?? 0) + r.count);
+	}
+	return [...counts]
+		.sort((a, b) => b[1] - a[1])
+		.slice(0, limit)
+		.map(([key, count]) => {
+			const values = JSON.parse(key);
+			return { count, dimensions: Object.fromEntries(dims.map((d, i) => [d, values[i]])) };
+		});
+}
 
 /**
  * Turns scenario rows (all dimensions per row) into the broker's securityEvents body: the
@@ -87,34 +109,21 @@ function eventsBody(rows) {
 	const total = rows.reduce((sum, r) => sum + r.count, 0);
 	const top = {};
 	for (const d of EVENT_DIMENSIONS) {
-		const counts = new Map();
-		for (const r of rows) {
-			const v = r.dimensions?.[d];
-			if (v === null || v === undefined || v === "") continue;
-			const key = JSON.stringify(v);
-			counts.set(key, (counts.get(key) ?? 0) + r.count);
-		}
-		top[d] = [...counts]
-			.sort((a, b) => b[1] - a[1])
-			.slice(0, 10)
-			.map(([key, count]) => ({ count, dimensions: { [d]: JSON.parse(key) } }));
+		const present = rows.filter((r) => (r.dimensions?.[d] ?? "") !== "");
+		top[d] = groupBy(present, [d, ...(TOP_DETAILS[d] ?? [])], 10);
 	}
 	const joint = {};
-	for (const [name, dims] of Object.entries(JOINT_GROUPS)) {
-		const counts = new Map();
-		for (const r of rows) {
-			const key = JSON.stringify(dims.map((d) => r.dimensions?.[d] ?? null));
-			counts.set(key, (counts.get(key) ?? 0) + r.count);
-		}
-		joint[name] = [...counts]
-			.sort((a, b) => b[1] - a[1])
-			.slice(0, 10)
-			.map(([key, count]) => {
-				const values = JSON.parse(key);
-				return { count, dimensions: Object.fromEntries(dims.map((d, i) => [d, values[i]])) };
-			});
-	}
+	for (const [name, dims] of Object.entries(JOINT_GROUPS)) joint[name] = groupBy(rows, dims, 10);
 	return { total, top, joint };
+}
+
+/**
+ * One rule's matches, taken from the scenario's events: the real broker reads both from
+ * the same dataset, so a rule that the events show cannot have zero matches. The events
+ * carry no time, so the query's window is not applied.
+ */
+function matchesFromEvents(rows, ruleId) {
+	return groupBy(rows.filter((r) => r.dimensions?.ruleId === ruleId), RULE_MATCH_DIMENSIONS, 100);
 }
 
 /**
@@ -244,7 +253,8 @@ export default class FakeBroker extends WorkerEntrypoint {
 		const z = zone(query.zoneId);
 		z.calls.push({ method: "ruleMatches", ruleId: query.ruleId, window: query.window });
 		maybeFail(z, "matches");
-		return read("graphql:firewallEventsAdaptiveGroups(ruleId)", z.scenario.matches ?? []);
+		// scenario.matches: the rows to return for any rule. Default: that rule's share of scenario.events.
+		return read("graphql:firewallEventsAdaptiveGroups(ruleId)", z.scenario.matches ?? matchesFromEvents(z.scenario.events ?? [], query.ruleId));
 	}
 
 	async ipIntel(ip) {

@@ -184,7 +184,7 @@ Each specialist call is two messages, built by [`buildMessages`](workers/orchest
 
 AI Gateway also receives the case ID and the specialist's name as request metadata. A specialist whose evidence is all `not_checked` is not called.
 
-**The summaries are your zone's data.** Collectors keep them compact, but they hold what each source returned: client IP addresses, ASNs and countries, hostnames, request paths, status classes, JA4 fingerprints, WAF rule IDs and descriptions (the expressions only of harness rules and of the execute rules that deploy managed rulesets), IP and ASN intel (owner, country, PTR, risk types), Threat Events, the Zero Wire briefing with its risk and assessment prompt, and the CVE's record from Radar (severity, score and vector, CISA KEV, EPSS, SSVC exploitation, affected products and versions, CWE IDs, description). [`redact.ts`](workers/orchestrator/src/redact.ts) removes credential-shaped values (tokens, JWTs, keys, passwords, credentials in query strings) before anything is stored or sent. It does not remove IP addresses, hostnames or paths: they are the evidence.
+**The summaries are your zone's data.** Collectors keep them compact, but they hold what each source returned: client IP addresses, ASNs and countries, hostnames, request paths, status classes, JA4 fingerprints, WAF rule IDs, the source of each rule ID in the security events (the Cloudflare product the rule belongs to, such as `firewallManaged` or `firewallCustom`), rule descriptions (the expressions only of harness rules and of the execute rules that deploy managed rulesets), IP and ASN intel (owner, country, PTR, risk types), Threat Events, the Zero Wire briefing with its risk and assessment prompt, and the CVE's record from Radar (severity, score and vector, CISA KEV, EPSS, SSVC exploitation, affected products and versions, CWE IDs, description). [`redact.ts`](workers/orchestrator/src/redact.ts) removes credential-shaped values (tokens, JWTs, keys, passwords, credentials in query strings) before anything is stored or sent. It does not remove IP addresses, hostnames or paths: they are the evidence.
 
 **Never sent to a model:** API tokens or any other secret (the orchestrator holds none), `env`, request headers, raw API responses (kept in R2 for people), who opened a case (a test pins this), approvers, decisions and notes, the alert's free text and `data`, proposals, and package version 2 (`ev-impact`, collected after a rule is deployed), which only people read.
 
@@ -218,8 +218,8 @@ One step per collector ([`collect/`](workers/orchestrator/src/collect/)). Each c
 
 | Evidence ID | Source | What | Triggers |
 |---|---|---|---|
-| `ev-security-events` | GraphQL `firewallEventsAdaptiveGroups` | The window's true total, and the top values per dimension (action, source, rule, IP, ASN, country, host, path, JA4), in one aliased query | All but expiry |
-| `ev-security-events-joint` | The same query | The top combinations seen together: host, path, JA4 and action; host, path, rule and action. Template parameters must come from one row, and the actions show traffic the zone's own rules skip | All but expiry |
+| `ev-security-events` | GraphQL `firewallEventsAdaptiveGroups` | The window's true total, and the top values per dimension (action, source, rule with its source, IP, ASN, country, host, path, JA4), in one aliased query. A rule's source is the product it belongs to: it tells an account-level custom rule, which is in none of the zone's rulesets, from a managed rule | All but expiry |
+| `ev-security-events-joint` | The same query | The top combinations seen together: host, path, JA4 and action; host, path, rule, its source and action. Template parameters must come from one row, and the actions show traffic the zone's own rules skip | All but expiry |
 | `ev-traffic-baseline` | GraphQL `httpRequestsAdaptiveGroups` | Normal traffic to compare against: seven days of eyeball requests, the true total from an ungrouped aggregate, and the top 100 path-and-status groups (status classes, top paths), in one aliased query | All but expiry |
 | `ev-rules-custom`, `ev-rules-ratelimit`, `ev-rules-managed` | Rulesets API | Each phase's entry point ruleset, its version and which rules the harness owns | All |
 | `ev-intel-ip-N`, `ev-intel-asn-N` | Intel API | Context for the top three IPs and ASNs in the security events, looked up in parallel | All but expiry |
@@ -250,6 +250,8 @@ A specialist whose evidence is all `not_checked` skips the model call. The brief
 [`validate.ts`](workers/orchestrator/src/validate.ts) drops every claim that cites nothing, cites an unknown item, relies on `not_checked` evidence, or claims absence without `absence_supported` evidence. Each template parameter must appear verbatim in a cited item, and the parameters that belong together (T1's host, path and JA4; T2's host and path; T4's host, path and rule ID) must appear in **one row** of one cited item, which `ev-security-events-joint` provides. Separate top lists show that a JA4 and a path were each common, not that the JA4 was seen on that path.
 
 A T1 or T2 is also dropped when it would rate limit or block the team's own allowlist: when at least half (`ALLOWLISTED_SHARE`) of the `ev-security-events-joint` events for its host and path, and for T1 its JA4, have an action in `ALLOWLIST_ACTIONS` (`skip`, its older name `bypass`, or `allow`). Those requests matched a rule the zone's owners wrote to let them through, so a high count there is expected traffic, not an attack. The reason names the rules that skipped it, so the case page shows which allowlist to review if it is too broad. T3 and T4 change a managed rule and are not checked this way.
+
+A T3 or T4 is dropped when the security events show its rule ID only with a source other than `firewallManaged` (`MANAGED_RULE_SOURCE`): that rule is a custom rule, a rate limiting rule or another product's rule, not a managed rule. The reason names the source. A rule ID the evidence gives no source for is not dropped for it: missing from a top list says nothing.
 
 Synthesis ([`synthesis.ts`](workers/orchestrator/src/analyze/synthesis.ts)) is deterministic. A case with no surviving claim closes as `insufficient_evidence`.
 
@@ -347,6 +349,7 @@ Thresholds and durations are template constants or build variables (`SECOPS_T1_R
 - **Log stage:** requests the managed rule matches are recorded. **Block stage:** the same rule blocks them.
 - **Observed matches:** `ev-impact` counts matches by the managed rule's ID, because that is the ID they carry. The count includes the matches your own deployment logs for the same rule, and the Block or Roll back choice says so.
 - **Refused when:**
+  - the security events show the rule with a source other than `firewallManaged`: it is not a managed rule (see [4. Validate](#4-validate));
   - the ruleset is not the Cloudflare Managed Ruleset. OWASP Core rules only add to an anomaly score, so one of them run alone never acts;
   - the ruleset is not deployed on the zone, or the evidence does not list every rule of the zone's managed rules phase or the expression of your deployment;
   - your deployment's rule override for that rule disables it or sets its action. That is your team's decision about that rule, and the case says to change it there. A ruleset-wide or tag override (the whole ruleset in Log, say) is not: T3 may run the rule, and its expected impact says the rest of your deployment stays as it is;
@@ -357,7 +360,7 @@ Thresholds and durations are template constants or build variables (`SECOPS_T1_R
 
 ### T4: Skip one managed rule on one path (false positive)
 
-- **Fits:** a managed rule blocks legitimate requests to one path on one host, and one row of `ev-security-events-joint` shows that rule acting on that host and path.
+- **Fits:** a managed rule blocks legitimate requests to one path on one host, and one row of `ev-security-events-joint` shows that rule acting on that host and path. Dropped when the security events show the rule with a source other than `firewallManaged`.
 - **Rule:** a skip rule for that one managed rule on that host and exact path, placed just before your execute rule for the managed ruleset, with logging on. On Business and Enterprise, requests WAF attack score classifies as attacks are never skipped (`and cf.waf.score.class ne "attack"`). Every other managed rule still applies on that path, and the skipped rule still applies everywhere else.
 - **Applies at once.** This is the only template that loosens protection, so it has no Log stage: on approval the exception is live, and each skipped request is logged. After the observation window, the harness collects what it skipped (`ev-impact`) and offers a rollback. There is no Block stage; its next steps are rollback or expiry.
 - **Offered only** when the case is classified `false_positive`, and never for an attack.
@@ -365,7 +368,7 @@ Thresholds and durations are template constants or build variables (`SECOPS_T1_R
 
 ### Which template a case gets
 
-1. Each specialist may recommend at most one template, and only those assigned to it: the traffic specialist T1 or T2, the configuration specialist T3 or T4, the exposure specialist T3, and the intelligence specialist none. A recommendation whose parameters fail validation is dropped, and the case page shows why. That includes a T1 or T2 aimed at allowlisted traffic (see [4. Validate](#4-validate)); the case page names the rules that skipped it.
+1. Each specialist may recommend at most one template, and only those assigned to it: the traffic specialist T1 or T2, the configuration specialist T3 or T4, the exposure specialist T3, and the intelligence specialist none. A recommendation whose parameters fail validation is dropped, and the case page shows why. That includes a T1 or T2 aimed at allowlisted traffic, where the case page names the rules that skipped it, and a T3 or T4 aimed at a rule that is not a managed rule (see [4. Validate](#4-validate)).
 2. A recommendation must fit the case's classification: T1, T2 and T3 only for attacks (`exploit_attempt`, `credential_attack`, `api_abuse`, `automated_scanning`), T4 only for `false_positive`.
 3. The remaining recommendations are ordered narrowest first: T4, T3, T1, T2. The first one that `SECOPS_ALLOWED_TEMPLATES` allows and the zone's plan can run becomes the case's one proposal.
 4. When none is left, the case closes as `no_action` and says why: no specialist recommended a change, or which recommendation was passed over and why. The findings are still the report.

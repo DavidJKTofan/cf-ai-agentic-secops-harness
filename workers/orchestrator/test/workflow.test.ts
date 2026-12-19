@@ -278,7 +278,7 @@ describe("SecOpsCase Workflow", () => {
 		expect(result.reason).toMatch(/T1_ratelimit_fingerprint_path, dropped by validation: .*the zone's own rules let through: 1150 of 1150 events \(100%\)/);
 		const view = (await cases().getCase(caseId))!;
 		const traffic = view.analyses.find((a) => a.specialist === "traffic")!;
-		expect(traffic.promptVersion).toBe("traffic-v4");
+		expect(traffic.promptVersion).toBe("traffic-v5");
 		expect(traffic.recommendedTemplate).toBeNull();
 		expect(traffic.dropped.at(-1)?.reason).toMatch(/have action skip by rules fdc9bb77.*, 7f763196.*\. That traffic is the team's allowlist, not an attack$/);
 		expect(view.finding?.template ?? null).toBeNull();

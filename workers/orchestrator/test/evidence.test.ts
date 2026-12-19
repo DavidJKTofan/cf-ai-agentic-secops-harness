@@ -21,6 +21,7 @@ import { getItem, itemKey, listItems, manifestKey, putOnce, readRaw, sealPackage
 import { redact, redactString } from "../src/redact.ts";
 import {
 	CLOUDFLARE_MANAGED_RULESET,
+	HOST,
 	JA4,
 	MANAGED_EXECUTE_RULE,
 	MANAGED_RULE,
@@ -259,6 +260,30 @@ describe("collectors", () => {
 		expect(item!.summary).toMatchObject({ totalEvents: 1190, windowComplete: true });
 		expect((item!.summary.topJa4 as Array<{ value: string }>)[0]!.value).toBe(JA4);
 		expect((item!.summary.topPaths as Array<{ value: string; share: number }>)[0]).toMatchObject({ value: PATH, share: 0.966 });
+	});
+
+	it("gives each rule ID its source, in the top rule IDs and in the host, path and rule rows", async () => {
+		const params = await newCase();
+		const dims = { action: "log", clientRequestHTTPHost: HOST, clientRequestPath: PATH };
+		await fakeBroker().__configure(params.zoneId, {
+			events: [
+				{ count: 60, dimensions: { ...dims, ruleId: "a".repeat(32), source: "firewallCustom" } },
+				{ count: 30, dimensions: { ...dims, ruleId: MANAGED_RULE, source: "firewallManaged" } },
+				// As from a broker deployed before rule rows had a source: the rows stay, without one.
+				{ count: 10, dimensions: { ...dims, ruleId: "b".repeat(32) } },
+			],
+		});
+		const [events, joint] = await securityEvents.collect(ctx(params));
+		expect(events!.summary.topRuleIds).toEqual([
+			{ value: "a".repeat(32), source: "firewallCustom", count: 60, share: 0.6 },
+			{ value: MANAGED_RULE, source: "firewallManaged", count: 30, share: 0.3 },
+			{ value: "b".repeat(32), count: 10, share: 0.1 },
+		]);
+		expect(joint!.summary.hostPathRule).toEqual([
+			{ host: HOST, path: PATH, ruleId: "a".repeat(32), source: "firewallCustom", action: "log", count: 60, share: 0.6 },
+			{ host: HOST, path: PATH, ruleId: MANAGED_RULE, source: "firewallManaged", action: "log", count: 30, share: 0.3 },
+			{ host: HOST, path: PATH, ruleId: "b".repeat(32), action: "log", count: 10, share: 0.1 },
+		]);
 	});
 
 	it("takes shares against the true total, not against the top rows", async () => {
@@ -729,6 +754,19 @@ describe("Zero Wire rule names to managed rule IDs", () => {
 				});
 				const calls = (await fakeBroker().__calls(params.zoneId)).filter((c) => c.method === "ruleMatches");
 				expect(calls.map((c) => c.ruleId)).toEqual([MANAGED_RULE]);
+			});
+
+			it("agrees with the security events when a scenario sets no matches of its own", async () => {
+				const params = await matchedCase();
+				const dims = { action: "log", clientRequestPath: "/cgi-bin/x", source: "firewallManaged" };
+				await fakeBroker().__configure(params.zoneId, {
+					events: [
+						{ count: 365, dimensions: { ...dims, ruleId: MANAGED_RULE } },
+						{ count: 900, dimensions: { ...dims, ruleId: "a".repeat(32), source: "firewallCustom" } },
+					],
+				});
+				const [item] = await zeroWireRuleMatches.collect(ctx(params));
+				expect(item).toMatchObject({ status: "match", summary: { rules: [{ ruleId: MANAGED_RULE, totalMatches: 365 }] } });
 			});
 
 			it("supports absence over a complete window, and is not checked without a matched rule ID", async () => {

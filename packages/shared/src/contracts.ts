@@ -43,20 +43,31 @@ export const SECURITY_EVENT_DIMENSIONS = [
 export type SecurityEventDimension = (typeof SECURITY_EVENT_DIMENSIONS)[number];
 
 /**
+ * Dimensions read in the same rows as a top list's own, because they say what its values
+ * are: each rule ID comes with its source, the Cloudflare product the rule belongs to, so a
+ * custom rule is not taken for a managed rule. A rule has one source, so no row is split.
+ */
+export const SECURITY_EVENT_TOP_DETAILS: Partial<Record<SecurityEventDimension, readonly SecurityEventDimension[]>> = {
+	ruleId: ["source"],
+};
+
+/**
  * Joint groupings securityEvents also reports: the top combinations of these dimensions
  * together. A template that takes several parameters (a host, a path and a JA4, say) needs
  * them to occur in one row, which separate top lists cannot show. Both carry the action,
  * so validation can tell traffic the zone's own rules skip from traffic they block or log.
+ * hostPathRule carries the rule's source too, as the top rule IDs do.
  */
 export const SECURITY_EVENT_JOINT_GROUPS = {
 	hostPathJa4: ["clientRequestHTTPHost", "clientRequestPath", "ja4", "action"],
-	hostPathRule: ["clientRequestHTTPHost", "clientRequestPath", "ruleId", "action"],
+	hostPathRule: ["clientRequestHTTPHost", "clientRequestPath", "ruleId", "source", "action"],
 } as const satisfies Record<string, readonly SecurityEventDimension[]>;
 export type SecurityEventJointGroup = keyof typeof SECURITY_EVENT_JOINT_GROUPS;
 
 /**
  * securityEvents: the true number of events in the window, and the top values of each
- * dimension on its own. Shares are taken against `total`, not against the top rows.
+ * dimension on its own. Shares are taken against `total`, not against the top rows. A
+ * broker deployed before rule rows had a `source` leaves it out: treat it as optional.
  */
 export interface SecurityEventsBody {
 	total: number;

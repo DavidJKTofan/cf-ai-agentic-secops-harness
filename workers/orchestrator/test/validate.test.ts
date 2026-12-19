@@ -5,7 +5,7 @@ import { noCandidateReason, synthesize } from "../src/analyze/synthesis.ts";
 import { traffic } from "../src/analyze/specialists/traffic.ts";
 import { configuration } from "../src/analyze/specialists/configuration.ts";
 import { exposure } from "../src/analyze/specialists/exposure.ts";
-import { allowlistedTraffic, validateOutput, type ManifestEntry } from "../src/validate.ts";
+import { allowlistedTraffic, ruleSources, validateOutput, type ManifestEntry } from "../src/validate.ts";
 import { CLOUDFLARE_MANAGED_RULESET, HOST, JA4, MANAGED_RULE, PATH, output } from "./helpers.ts";
 
 const OTHER_JA4 = "t13d1517h2_8daaf6152771_b0da82dd1658";
@@ -234,6 +234,62 @@ describe("validateOutput", () => {
 			}),
 		);
 		expect(result.recommendedTemplate).toBe("T2_custom_rule_path_signal");
+	});
+});
+
+describe("rules that are not managed rules", () => {
+	const ACCOUNT_RULE = "8".repeat(32);
+	const items = (source: string | null, where: "top" | "joint" = "top"): ManifestEntry[] => {
+		const rule = source === null ? {} : { source };
+		return [
+			{ id: "ev-rules-managed", status: "match", summary: { rules: [{ id: "4".repeat(32), action: "execute", executes: CLOUDFLARE_MANAGED_RULESET }] } },
+			{ id: "ev-security-events", status: "match", summary: { topRuleIds: [{ value: ACCOUNT_RULE, ...(where === "top" ? rule : {}), count: 9419, share: 0.23 }] } },
+			{
+				id: "ev-security-events-joint",
+				status: "match",
+				summary: { hostPathRule: [{ host: HOST, path: "/upload", ruleId: ACCOUNT_RULE, ...(where === "joint" ? rule : {}), action: "block", count: 84, share: 0.002 }] },
+			},
+		];
+	};
+	const recommend = (list: ManifestEntry[], template: "T3_managed_rule_override" | "T4_false_positive_exception", cites = list.map((i) => i.id), specialist = configuration) =>
+		validateOutput({
+			raw: output({
+				claims: [claim(cites)],
+				classification: template === "T4_false_positive_exception" ? "false_positive" : "exploit_attempt",
+				recommended_template: template,
+				parameters: { ...(template === "T4_false_positive_exception" ? { host: HOST, path: "/upload" } : {}), managedRulesetId: CLOUDFLARE_MANAGED_RULESET, ruleId: ACCOUNT_RULE },
+			}),
+			items: list,
+			specialist,
+			meta: META,
+		});
+
+	it("drops a T3 or T4 on a rule whose events have another source, and keeps the claims", () => {
+		for (const where of ["top", "joint"] as const) {
+			for (const template of ["T3_managed_rule_override", "T4_false_positive_exception"] as const) {
+				const result = recommend(items("firewallCustom", where), template);
+				expect(result.recommendedTemplate).toBeNull();
+				expect(result.claims).toHaveLength(1);
+				expect(result.dropped[0]!.reason).toBe(`${template} changes a managed rule, but the security events show rule ${ACCOUNT_RULE} with source firewallCustom, not firewallManaged`);
+			}
+		}
+		expect(recommend(items("ratelimit"), "T3_managed_rule_override", undefined, exposure).dropped[0]!.reason).toContain("with source ratelimit");
+	});
+
+	it("reads the source from every item shown, cited or not", () => {
+		const list = items("firewallCustom");
+		// Cites only the joint item, which has the rule ID but no source here.
+		const result = recommend(list, "T3_managed_rule_override", ["ev-rules-managed", "ev-security-events-joint"]);
+		expect(result).toMatchObject({ recommendedTemplate: null, dropped: [{ reason: expect.stringContaining("with source firewallCustom") }] });
+	});
+
+	it("accepts a managed rule, and a rule whose source the evidence does not give", () => {
+		for (const source of ["firewallManaged", null]) {
+			expect(recommend(items(source), "T3_managed_rule_override").recommendedTemplate).toBe("T3_managed_rule_override");
+			expect(recommend(items(source, "joint"), "T4_false_positive_exception").recommendedTemplate).toBe("T4_false_positive_exception");
+		}
+		expect(ruleSources(items(null), ACCOUNT_RULE)).toEqual([]);
+		expect(ruleSources(items("firewallCustom"), MANAGED_RULE)).toEqual([]);
 	});
 });
 

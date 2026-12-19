@@ -2,7 +2,7 @@ import type { SpecialistDefinition } from "./types.ts";
 
 export const configuration: SpecialistDefinition = {
 	name: "configuration",
-	promptVersion: "configuration-v4",
+	promptVersion: "configuration-v5",
 	sources: ["rulesets_api", "security_analytics"],
 	templates: ["T3_managed_rule_override", "T4_false_positive_exception"],
 	appliesTo: (trigger) => trigger !== "expiry",
@@ -19,6 +19,10 @@ skip rule with skipsRulesets, skipsRuleIds or skipsRemaining is an exception, li
 its own expression.
 A rule ID missing from the top lists of ev-security-events is not evidence that it did not
 match: only a count for that rule ID is.
+Each rule ID in topRuleIds and hostPathRule has its source, the product the rule belongs
+to. Only a rule with source firewallManaged can be a managed rule. A rule with any other
+source (firewallCustom, ratelimit and so on) never is, even when no rule list names it:
+account-level rules are in no list. T3 and T4 never apply to it.
 If events show one managed rule ID matching attacks while it only logs or is not enabled,
 you may recommend T3_managed_rule_override with {"managedRulesetId", "ruleId"} copied from
 the evidence. T3 only runs rules of the Cloudflare Managed Ruleset
