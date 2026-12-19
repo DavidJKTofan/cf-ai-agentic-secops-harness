@@ -33,7 +33,9 @@ export default defineConfig({
 		env: {
 			SECOPS_CASE: bindings.workflow({ name: "secops-case", worker: "secops-orchestrator", exportName: "SecOpsCase" }),
 			CF_API: bindings.worker({ worker: "secops-cf-api" }),
-			AI: bindings.ai(),
+			// Workers AI has no local simulation. Without dev.remote, every local model call fails
+			// with "Binding AI needs to be run remotely". It changes nothing in production.
+			AI: bindings.ai({ dev: { remote: true } }),
 			DB: bindings.d1({ name: "secops" }),
 			EVIDENCE: bindings.r2({ name: "secops-evidence" }),
 			// Producer only: "a decision is needed" and "a case failed" go to the gateway,

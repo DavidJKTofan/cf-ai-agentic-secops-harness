@@ -137,7 +137,11 @@ npm ci
 npm test
 ```
 
-Workers AI has no local simulation, so the orchestrator connects to it remotely: sign in first with `npx cf auth login`, and set `CLOUDFLARE_ACCOUNT_ID` if your login can see more than one account. To approve proposals locally, copy each `.dev.vars.example` to `.dev.vars` in the same folder (`workers/cf-api`, `workers/gateway`) and fill in values; without them, `cf dev` warns about missing secrets and everything else still works. Then:
+Workers AI has no local simulation, so the orchestrator connects to it remotely: sign in first with `npx cf auth login`, and set `CLOUDFLARE_ACCOUNT_ID` if your login can see more than one account. Local model calls run on that account and need its AI Gateway (`secops`, or the one `SECOPS_AI_GATEWAY_ID` names).
+
+Local model calls also have to pass that account's WAF. The dev tooling sends them through a preview on the account's workers.dev subdomain, with no `User-Agent` header, and an account-level WAF deployment that covers every hostname covers that one too. If a rule blocks them, every specialist fails with `model call failed: <!DOCTYPE html>…` (Cloudflare's block page), whatever the evidence says, and the case ends as `insufficient_evidence`. [AGENTS.md](AGENTS.md#troubleshooting) says how to find the rule. Deployed Workers do not use this preview.
+
+To approve proposals locally, copy each `.dev.vars.example` to `.dev.vars` in the same folder (`workers/cf-api`, `workers/gateway`) and fill in values; without them, `cf dev` warns about missing secrets and everything else still works. Then:
 
 ```bash
 npm run dev
