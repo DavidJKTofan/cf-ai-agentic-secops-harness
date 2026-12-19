@@ -99,6 +99,43 @@ export interface TrafficBaselineBody {
 	groups: Array<{ count: number; dimensions: Record<string, string | number | null> }>;
 }
 
+/**
+ * clientSignals: what Cloudflare's own detections said about the clients in the security
+ * events. One signal per call, so a zone without the product behind one of them loses only
+ * that one. Each signal has its own groupings; each counts only the events it names:
+ * - `lowScore`: bot score 1–29 and not a verified bot (0 means "not scored"), as T2's
+ *   `bot_score_low` signal.
+ * - `verifiedBots`: verified bots, with their category.
+ * - `attackScore`: WAF attack score class "attack" (1–20), as T2's `waf_attack` signal.
+ */
+export const CLIENT_SIGNAL_GROUPS = {
+	bots: {
+		lowScore: ["clientRequestHTTPHost", "clientRequestPath", "ja4", "action"],
+		verifiedBots: ["clientRequestHTTPHost", "clientRequestPath", "verifiedBotCategory", "action"],
+	},
+	waf_attack: {
+		attackScore: ["clientRequestHTTPHost", "clientRequestPath", "action"],
+	},
+} as const satisfies Record<string, Record<string, readonly string[]>>;
+export type ClientSignal = keyof typeof CLIENT_SIGNAL_GROUPS;
+
+export interface ClientSignalsQuery {
+	zoneId: string;
+	window: CaseWindow;
+	signal: ClientSignal;
+	limit?: number;
+}
+
+/**
+ * `events` is the number of security events in the window. Each grouping has the number of
+ * events it names (`total`, from an aggregate with no dimensions) and its top rows. A count
+ * is null when the response carried no usable aggregate.
+ */
+export interface ClientSignalsBody {
+	events: number | null;
+	groups: Record<string, { total: number | null; rows: Array<{ count: number; dimensions: Record<string, string | number | null> }> }>;
+}
+
 export interface RuleMatchesQuery {
 	zoneId: string;
 	ruleId: string;
@@ -225,6 +262,8 @@ export interface BrokerRpc {
 	managedRules(zoneId: string, rulesetId: string): Promise<ReadResult<ManagedRulesBody>>;
 	securityEvents(query: SecurityEventsQuery): Promise<ReadResult<SecurityEventsBody>>;
 	trafficBaseline(query: TrafficBaselineQuery): Promise<ReadResult<TrafficBaselineBody>>;
+	/** Bot Management and WAF attack score signals of the clients in the security events. */
+	clientSignals(query: ClientSignalsQuery): Promise<ReadResult<ClientSignalsBody>>;
 	ruleMatches(query: RuleMatchesQuery): Promise<ReadResult>;
 	ipIntel(ip: string): Promise<ReadResult>;
 	asnIntel(asn: number): Promise<ReadResult>;
@@ -247,6 +286,7 @@ export const BROKER_METHODS = [
 	"managedRules",
 	"securityEvents",
 	"trafficBaseline",
+	"clientSignals",
 	"ruleMatches",
 	"ipIntel",
 	"asnIntel",

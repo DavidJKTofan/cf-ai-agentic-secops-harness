@@ -91,7 +91,7 @@ The broker holds two account-owned tokens (**Manage Account → Account API Toke
 | Scope | Permission | Used for |
 |---|---|---|
 | Zone | Zone WAF: Read | `ev-rules-*`: the custom, managed and rate limiting rules (Rulesets API) |
-| Zone | Analytics: Read, or *Zone Observability: Read* where the dashboard lists that instead | `ev-security-events`, `ev-security-events-joint`, `ev-traffic-baseline`, `ev-impact` (GraphQL Analytics) |
+| Zone | Analytics: Read, or *Zone Observability: Read* where the dashboard lists that instead | `ev-security-events`, `ev-security-events-joint`, `ev-client-bots`, `ev-waf-attack-score`, `ev-traffic-baseline`, `ev-impact` (GraphQL Analytics) |
 | Zone | Zone: Read | The zone's plan, so templates the plan cannot run are skipped. The plan is `plan.legacy_id` from `GET /zones/{zone_id}`, a field the API marks deprecated. Without the permission, or without that field, the plan reads as unknown and the dry run refuses them instead. Also the zone names on **New Zero Wire case**; without it the form lists zone IDs only |
 | Account | Account Analytics: Read | GraphQL Analytics |
 | Account | Intel: Read | `ev-intel-ip-*`, `ev-intel-asn-*` |
@@ -166,6 +166,8 @@ Deleting a case never changes a zone. To keep the harness from losing track of a
 - it holds the rollback of a rule that another case created, and that case still exists (delete that one first).
 
 The delete page names the reason. The daily purge retries such cases on every run.
+
+Later cases on the same zone keep one line about a deleted case in their own `ev-case-history`: its date, trigger, outcome, the proposed template and parameters, whether it was approved, and how much the rule matched. It names nobody, and it goes when that later case is deleted.
 
 Some copies live outside D1 and R2 and expire on their own schedule:
 

@@ -39,6 +39,7 @@ export interface BrokerCall {
 	body?: string;
 	phase?: RulesetPhase;
 	rulesetId?: string;
+	window?: { start: string; end: string };
 }
 
 export interface Scenario {
@@ -47,12 +48,14 @@ export interface Scenario {
 	baseline?: GroupRow[];
 	/** Overrides the baseline's ungrouped total. null: the aggregate is missing. Default: the sum of every row. */
 	baselineTotal?: number | null;
+	/** The case window's own HTTP traffic, (path, status) rows. Default: none. */
+	windowTraffic?: GroupRow[];
 	/** What ruleMatches returns, for any rule ID. Default: the rule's own rows of `events`. */
 	matches?: GroupRow[];
 	rulesets?: Partial<Record<RulesetPhase, unknown>>;
 	/** managedRules by ruleset ID, or "unavailable". Default: one generic rule in the Cloudflare Managed Ruleset. */
 	managedRules?: Record<string, ManagedRuleInfo[] | "unavailable">;
-	fail?: Partial<Record<"events" | "baseline" | "rules" | "matches" | "managedRules", string | { times: number; message: string }>>;
+	fail?: Partial<Record<"events" | "baseline" | "windowTraffic" | "bots" | "waf_attack" | "rules" | "matches" | "managedRules", string | { times: number; message: string }>>;
 	dryRunErrors?: Partial<Record<Stage, string>>;
 	applyErrors?: Partial<Record<Stage, string>>;
 	/** A Zero Wire briefing as the Radar API returns it (radarBriefing). */

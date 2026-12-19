@@ -2,8 +2,8 @@ import type { SpecialistDefinition } from "./types.ts";
 
 export const configuration: SpecialistDefinition = {
 	name: "configuration",
-	promptVersion: "configuration-v5",
-	sources: ["rulesets_api", "security_analytics"],
+	promptVersion: "configuration-v6",
+	sources: ["rulesets_api", "security_analytics", "case_history"],
 	templates: ["T3_managed_rule_override", "T4_false_positive_exception"],
 	appliesTo: (trigger) => trigger !== "expiry",
 	instructions: `You are the configuration specialist.
@@ -23,6 +23,12 @@ Each rule ID in topRuleIds and hostPathRule has its source, the product the rule
 to. Only a rule with source firewallManaged can be a managed rule. A rule with any other
 source (firewallCustom, ratelimit and so on) never is, even when no rule list names it:
 account-level rules are in no list. T3 and T4 never apply to it.
+Before you call a match a false positive or an attack, read ev-client-bots (verified bots
+by category, and likely automated clients) and ev-waf-attack-score for that host and path.
+ev-case-history lists earlier cases on this zone: what was proposed, whether a person
+approved or rejected it, and what the rule matched in Log. It is context. Cite it only
+together with an item of this case's window, never take a template parameter from it, and
+if a person rejected the same change before, say so in a claim.
 If events show one managed rule ID matching attacks while it only logs or is not enabled,
 you may recommend T3_managed_rule_override with {"managedRulesetId", "ruleId"} copied from
 the evidence. T3 only runs rules of the Cloudflare Managed Ruleset

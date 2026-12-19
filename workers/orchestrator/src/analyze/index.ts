@@ -42,7 +42,8 @@ export function specialistItems(items: EvidenceItem[], specialist: SpecialistDef
 
 /**
  * Calls the model for one specialist. Skips the call when the specialist has no checked
- * evidence at all (nothing to ground a claim on). Failures retry with the step; after
+ * evidence of this case at all (nothing to ground a claim on; earlier cases are context
+ * only). Failures retry with the step; after
  * the last attempt the analysis is recorded as rejected, never guessed.
  */
 export async function runSpecialist(
@@ -55,7 +56,7 @@ export async function runSpecialist(
 	attempt: Attempt,
 ): Promise<ModelOutput> {
 	const items = specialistItems(await listItems(db, context.caseId, version), specialist);
-	if (!items.some((i) => i.status !== "not_checked")) {
+	if (!items.some((i) => i.status !== "not_checked" && i.source !== "case_history")) {
 		return { raw: null, failure: "no checked evidence for this specialist; the model was not called" };
 	}
 	try {

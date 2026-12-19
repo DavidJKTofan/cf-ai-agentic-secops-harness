@@ -260,6 +260,61 @@ export async function listCases(
 	};
 }
 
+export interface HistoryRow {
+	createdAt: string;
+	trigger: CaseTrigger;
+	ref: string;
+	outcome: CaseOutcome | null;
+	/** The Log proposal's template, or null when the case proposed nothing. */
+	template: TemplateId | null;
+	parameters: Record<string, string>;
+	decision: "approved" | "rejected" | "none";
+	deployed: boolean;
+	/** What the rule matched while it was observed in Log; null when that was not checked. */
+	matchesInLog: number | null;
+}
+
+/**
+ * Closed cases on a zone, newest first, with their Log proposal and the decision on it. It
+ * selects no classification, claim, note, reason or identity: the result goes to a model.
+ */
+export async function caseHistory(db: D1Database, query: { caseId: string; zoneId: string; since: string; limit: number }): Promise<HistoryRow[]> {
+	const { results } = await db
+		.prepare(
+			`SELECT c.created_at, c.trigger, c.ref, c.outcome, p.template, p.parameters_json, p.applied_rule_id, a.decision,
+			   (SELECT json_extract(i.summary_json, '$.totalMatches') FROM evidence_items i
+			    WHERE i.case_id = c.id AND i.package_version = 2 AND i.id = 'ev-impact' AND i.status != 'not_checked') AS matches
+			 FROM cases c
+			 LEFT JOIN proposals p ON p.case_id = c.id AND p.stage = 'log'
+			 LEFT JOIN approvals a ON a.proposal_id = p.id
+			 WHERE c.zone_id = ? AND c.id != ? AND c.status = 'closed' AND c.trigger != 'expiry' AND c.created_at >= ?
+			 ORDER BY c.created_at DESC, c.id DESC LIMIT ?`,
+		)
+		.bind(query.zoneId, query.caseId, query.since, query.limit)
+		.all<{
+			created_at: string;
+			trigger: CaseTrigger;
+			ref: string;
+			outcome: CaseOutcome | null;
+			template: TemplateId | null;
+			parameters_json: string | null;
+			applied_rule_id: string | null;
+			decision: "approve" | "reject" | null;
+			matches: number | null;
+		}>();
+	return results.map((r) => ({
+		createdAt: r.created_at,
+		trigger: r.trigger,
+		ref: r.ref,
+		outcome: r.outcome,
+		template: r.template,
+		parameters: r.parameters_json ? (JSON.parse(r.parameters_json) as Record<string, string>) : {},
+		decision: r.decision === "approve" ? "approved" : r.decision === "reject" ? "rejected" : "none",
+		deployed: r.applied_rule_id !== null,
+		matchesInLog: typeof r.matches === "number" ? r.matches : null,
+	}));
+}
+
 // ── Analyses ──────────────────────────────────────────────────────────────
 
 export async function saveAnalysis(db: D1Database, caseId: string, analysis: ValidatedAnalysis, outputKey: string | null, now: number): Promise<void> {

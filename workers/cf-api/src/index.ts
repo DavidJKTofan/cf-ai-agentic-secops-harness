@@ -7,6 +7,8 @@ import {
 	log,
 	type Approval,
 	type BrokerRpc,
+	type ClientSignalsBody,
+	type ClientSignalsQuery,
 	type ManagedRulesBody,
 	type ManagedZone,
 	type RadarBriefing,
@@ -86,6 +88,10 @@ export default class CfApi extends WorkerEntrypoint<Env> implements BrokerRpc {
 
 	trafficBaseline(query: TrafficBaselineQuery): Promise<ReadResult<TrafficBaselineBody>> {
 		return this.audited("trafficBaseline", { zoneId: query?.zoneId }, () => read.trafficBaseline(this.readContext(), query));
+	}
+
+	clientSignals(query: ClientSignalsQuery): Promise<ReadResult<ClientSignalsBody>> {
+		return this.audited("clientSignals", { zoneId: query?.zoneId }, () => read.clientSignals(this.readContext(), query));
 	}
 
 	ruleMatches(query: RuleMatchesQuery): Promise<ReadResult> {

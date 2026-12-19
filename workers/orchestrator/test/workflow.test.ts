@@ -4,6 +4,7 @@
 import { introspectWorkflow } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
+import { closeCase, insertCase } from "../src/cases.ts";
 import {
 	CLOUDFLARE_MANAGED_RULESET,
 	JA4,
@@ -96,12 +97,16 @@ describe("SecOpsCase Workflow", () => {
 	it("does not call the model when nothing could be checked", async () => {
 		const zoneId = newZone();
 		const unmanaged = "[E_POLICY] zone is not in MANAGED_ZONES";
-		await fakeBroker().__configure(zoneId, { fail: { events: unmanaged, baseline: unmanaged, rules: unmanaged } });
+		await fakeBroker().__configure(zoneId, { fail: { events: unmanaged, baseline: unmanaged, bots: unmanaged, waf_attack: unmanaged, rules: unmanaged } });
+		// An earlier case exists, so ev-case-history is a match: on its own it must not reach a model.
+		const earlier = { ...openInput(zoneId), caseId: crypto.randomUUID() };
+		await insertCase(env.DB, earlier, Date.now());
+		await closeCase(env.DB, earlier.caseId, "no_action", "test", Date.now());
 		await using wf = await investigate(async () => {});
 		const { caseId } = await cases().openCase(openInput(zoneId));
 		expect(await finish(wf)).toMatchObject({ outcome: "insufficient_evidence" });
 		const view = (await cases().getCase(caseId))!;
-		expect(view.evidence.every((e) => e.status === "not_checked")).toBe(true);
+		expect(view.evidence.filter((e) => e.status !== "not_checked").map((e) => [e.id, e.status])).toEqual([["ev-case-history", "match"]]);
 		expect(view.evidence.find((e) => e.id === "ev-security-events")?.reason).toContain("E_POLICY");
 		for (const analysis of view.analyses) expect(analysis.rejected).toBe("no checked evidence for this specialist; the model was not called");
 	});
@@ -278,7 +283,7 @@ describe("SecOpsCase Workflow", () => {
 		expect(result.reason).toMatch(/T1_ratelimit_fingerprint_path, dropped by validation: .*the zone's own rules let through: 1150 of 1150 events \(100%\)/);
 		const view = (await cases().getCase(caseId))!;
 		const traffic = view.analyses.find((a) => a.specialist === "traffic")!;
-		expect(traffic.promptVersion).toBe("traffic-v5");
+		expect(traffic.promptVersion).toBe("traffic-v6");
 		expect(traffic.recommendedTemplate).toBeNull();
 		expect(traffic.dropped.at(-1)?.reason).toMatch(/have action skip by rules fdc9bb77.*, 7f763196.*\. That traffic is the team's allowlist, not an attack$/);
 		expect(view.finding?.template ?? null).toBeNull();
@@ -506,7 +511,7 @@ describe("SecOpsCase Workflow", () => {
 		// The rule's own matches, counted on their own: it logged requests that reached the origin.
 		const hits = awaiting.evidence.find((e) => e.id === "ev-zero-wire-rule-matches")!;
 		expect(hits).toMatchObject({ source: "security_analytics", status: "match", summary: { rules: [{ ruleId: MANAGED_RULE, totalMatches: 12 }] } });
-		expect(awaiting.analyses.find((a) => a.specialist === "exposure")).toMatchObject({ promptVersion: "exposure-v7", recommendedTemplate: "T3_managed_rule_override" });
+		expect(awaiting.analyses.find((a) => a.specialist === "exposure")).toMatchObject({ promptVersion: "exposure-v8", recommendedTemplate: "T3_managed_rule_override" });
 		// The team's ruleset-wide Log stays as it is; the proposal says so.
 		expect(log.expectedImpact).toContain(`rule ${MANAGED_EXECUTE_RULE} runs the whole ruleset in log`);
 

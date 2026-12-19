@@ -2,9 +2,11 @@
 // intel enriches the clients found by security-events, and zero-wire-rules matches the
 // briefing's rule names against the managed rulesets that rules found deployed, and
 // zero-wire-rule-matches counts the matches of the rule IDs zero-wire-rules found. cve
-// reads the record of a Zero Wire case's CVE.
+// reads the record of a Zero Wire case's CVE. case-history reads D1, not the broker.
 import { errorMessage, isRetryableBrokerError } from "@secops/shared";
 import type { EvidenceDraft } from "../evidence-store.ts";
+import { caseHistory } from "./case-history.ts";
+import { clientSignals } from "./client-signals.ts";
 import { notChecked, type CollectContext, type Collector } from "./common.ts";
 import { cve } from "./cve.ts";
 import { intel } from "./intel.ts";
@@ -18,7 +20,19 @@ import { zeroWire } from "./zero-wire.ts";
 
 export type { CollectContext, Collector } from "./common.ts";
 
-export const COLLECTORS: readonly Collector[] = [securityEvents, trafficBaseline, rules, intel, threatEvents, zeroWire, cve, zeroWireRules, zeroWireRuleMatches];
+export const COLLECTORS: readonly Collector[] = [
+	securityEvents,
+	clientSignals,
+	trafficBaseline,
+	rules,
+	intel,
+	threatEvents,
+	caseHistory,
+	zeroWire,
+	cve,
+	zeroWireRules,
+	zeroWireRuleMatches,
+];
 
 export function collectorsFor(params: CollectContext["params"]): Collector[] {
 	return COLLECTORS.filter((c) => c.appliesTo(params));

@@ -224,16 +224,82 @@ describe("validateOutput", () => {
 		});
 	});
 
-	it("accepts choice parameters from the catalog without evidence", () => {
-		const result = run(
-			output({
-				claims: [claim(["ev-security-events-joint"])],
-				classification: "automated_scanning",
-				recommended_template: "T2_custom_rule_path_signal",
-				parameters: { host: HOST, path: PATH, signal: "bot_score_low" },
-			}),
-		);
-		expect(result.recommendedTemplate).toBe("T2_custom_rule_path_signal");
+	describe("T2's signal", () => {
+		const BOTS: ManifestEntry = {
+			id: "ev-client-bots",
+			status: "match",
+			summary: {
+				lowScore: [{ host: HOST, path: PATH, ja4: JA4, action: "log", count: 700 }],
+				verifiedBots: [{ host: HOST, path: "/search", verifiedBotCategory: "Search Engine Crawler", action: "log", count: 90 }],
+			},
+		};
+		const ATTACKS: ManifestEntry = { id: "ev-waf-attack-score", status: "match", summary: { attackScore: [{ host: HOST, path: "/upload", action: "block", count: 12 }] } };
+		const t2 = (signal: string, path: string, cites: string[]) =>
+			validateOutput({
+				raw: output({
+					claims: [claim(["ev-security-events-joint", ...cites])],
+					classification: "automated_scanning",
+					recommended_template: "T2_custom_rule_path_signal",
+					parameters: { host: HOST, path, signal },
+				}),
+				items: [...ITEMS, BOTS, ATTACKS],
+				specialist: traffic,
+				meta: META,
+			});
+
+		it("accepts a signal the cited evidence shows on that host and path", () => {
+			expect(t2("bot_score_low", PATH, ["ev-client-bots"]).recommendedTemplate).toBe("T2_custom_rule_path_signal");
+			expect(t2("waf_attack", "/upload", ["ev-waf-attack-score"]).recommendedTemplate).toBe("T2_custom_rule_path_signal");
+		});
+
+		it("refuses a signal nothing shows: another path, the other signal, verified bots only, or not cited", () => {
+			for (const [signal, path, cites, item] of [
+				["waf_attack", PATH, ["ev-waf-attack-score", "ev-client-bots"], "ev-waf-attack-score"],
+				["bot_score_low", "/upload", ["ev-client-bots", "ev-waf-attack-score"], "ev-client-bots"],
+				// /search has only verified bots, which the rule's expression leaves out.
+				["bot_score_low", "/search", ["ev-client-bots"], "ev-client-bots"],
+				["bot_score_low", PATH, [], "ev-client-bots"],
+			] as const) {
+				const result = t2(signal, path, [...cites]);
+				expect(result.recommendedTemplate, `${signal} ${path}`).toBeNull();
+				expect(result.dropped.at(-1)?.reason).toBe(`signal ${signal} is not shown for host ${HOST} and path ${path} in a cited ${item}`);
+			}
+		});
+	});
+
+	describe("earlier cases (ev-case-history)", () => {
+		const OLD_PATH = "/old-login";
+		const HISTORY: ManifestEntry = {
+			id: "ev-case-history",
+			status: "match",
+			summary: { cases: [{ outcome: "not_approved", proposed: { template: "T1_ratelimit_fingerprint_path", parameters: { host: HOST, path: OLD_PATH, fingerprint: JA4 }, decision: "rejected" } }] },
+		};
+		const withHistory = (raw: string) => validateOutput({ raw, items: [...ITEMS, HISTORY], specialist: traffic, meta: META });
+
+		it("never takes template parameters from an earlier case, even when one row holds them all", () => {
+			const result = withHistory(
+				output({
+					claims: [claim(["ev-case-history", "ev-security-events-joint"])],
+					classification: "credential_attack",
+					recommended_template: "T1_ratelimit_fingerprint_path",
+					parameters: { host: HOST, path: OLD_PATH, fingerprint: JA4 },
+				}),
+			);
+			expect(result.claims).toHaveLength(1);
+			expect(result.recommendedTemplate).toBeNull();
+			expect(result.dropped.at(-1)?.reason).toBe("parameter path does not appear in the cited evidence");
+		});
+
+		it("drops a claim that rests on earlier cases alone", () => {
+			const result = withHistory(output({ claims: [claim(["ev-case-history"]), claim(["ev-case-history", "ev-traffic-baseline"])], classification: "credential_attack" }));
+			expect(result.claims).toEqual([]);
+			expect(result.classification).toBe("insufficient_evidence");
+			expect(result.dropped.map((d) => d.reason)).toEqual([
+				"cites only ev-case-history, which says nothing about this case's window",
+				// The other item is no_match: a match in an earlier case does not stand in for one here.
+				"a presence claim needs at least one match item",
+			]);
+		});
 	});
 });
 

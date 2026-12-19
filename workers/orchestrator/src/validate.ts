@@ -3,7 +3,8 @@
 // schema is rejected as a whole. Nothing a model says is used until it passes here.
 import type { Claim, DroppedClaim, EvidenceStatus, TemplateId, ValidatedAnalysis } from "@secops/shared";
 import { SpecialistEnvelopeSchema, ClaimSchema } from "./analyze/schema.ts";
-import { CATALOG, checkParameterFormats } from "./catalog.ts";
+import { CATALOG, T2_SIGNAL_EVIDENCE, checkParameterFormats, type T2Signal } from "./catalog.ts";
+import { CASE_HISTORY_ID } from "./collect/case-history.ts";
 
 export interface ManifestEntry {
 	id: string;
@@ -163,6 +164,18 @@ export function notManagedReason(template: TemplateId, parameters: Record<string
 	return `${template} changes a managed rule, but the security events show rule ${ruleId} with source ${sources.join(", ")}, not ${MANAGED_RULE_SOURCE}`;
 }
 
+/**
+ * Why a T2's signal is not shown by the cited evidence for its host and path, or null. The
+ * signal is a choice, not a value to copy, so it is checked against the rows that count it.
+ */
+function signalReason(parameters: Record<string, string>, cited: ReadonlyMap<string, ManifestEntry>): string | null {
+	const signal = parameters.signal as T2Signal;
+	const { item, rows } = T2_SIGNAL_EVIDENCE[signal];
+	const entry = cited.get(item);
+	if (entry && hasRowWith(entry.summary[rows], [parameters.host ?? "", parameters.path ?? ""])) return null;
+	return `signal ${signal} is not shown for host ${parameters.host} and path ${parameters.path} in a cited ${item}`;
+}
+
 function checkClaim(candidate: unknown, byId: Map<string, ManifestEntry>): { claim: Claim } | { reason: string } {
 	const parsed = ClaimSchema.safeParse(candidate);
 	if (!parsed.success) return { reason: "malformed claim" };
@@ -175,10 +188,12 @@ function checkClaim(candidate: unknown, byId: Map<string, ManifestEntry>): { cla
 		if (item.status === "not_checked") return { reason: `relies on not_checked evidence ${id}` };
 		cited.push(item);
 	}
+	// Earlier cases are context: they say nothing about this case's window on their own.
+	if (cited.every((i) => i.id === CASE_HISTORY_ID)) return { reason: `cites only ${CASE_HISTORY_ID}, which says nothing about this case's window` };
 	if (claim.assertion === "absent" && cited.some((i) => i.status !== "absence_supported")) {
 		return { reason: "an absence claim may cite only absence_supported evidence" };
 	}
-	if (claim.assertion === "present" && !cited.some((i) => i.status === "match")) {
+	if (claim.assertion === "present" && !cited.some((i) => i.status === "match" && i.id !== CASE_HISTORY_ID)) {
 		return { reason: "a presence claim needs at least one match item" };
 	}
 	return { claim: { ...claim, evidence_ids: [...new Set(claim.evidence_ids)] } };
@@ -234,9 +249,11 @@ export function validateOutput(input: ValidateInput): ValidatedAnalysis {
 	const formatError = checkParameterFormats(template, parameters);
 	if (formatError) return reject(`${template} ${formatError}`);
 
-	// Parameters come from evidence: each value must appear in an item a valid claim cites.
+	// Parameters come from this case's evidence: each value must appear in an item a valid
+	// claim cites. Never from an earlier case, whose proposal holds a ready-made set of them.
+	const cited = new Map(claims.flatMap((c) => c.evidence_ids).filter((id) => id !== CASE_HISTORY_ID).map((id) => [id, byId.get(id)!]));
 	const citedValues = new Set<string>();
-	for (const claim of claims) for (const id of claim.evidence_ids) evidenceValues(byId.get(id)?.summary, citedValues);
+	for (const item of cited.values()) evidenceValues(item.summary, citedValues);
 	for (const [name, spec] of Object.entries(CATALOG[template].parameters)) {
 		if (spec.kind === "evidence" && !citedValues.has(parameters[name] ?? "")) {
 			return reject(`parameter ${name} does not appear in the cited evidence`);
@@ -245,8 +262,7 @@ export function validateOutput(input: ValidateInput): ValidatedAnalysis {
 	const together = CATALOG[template].together;
 	if (together) {
 		const values = together.map((name) => parameters[name] ?? "");
-		const cited = new Set(claims.flatMap((c) => c.evidence_ids));
-		if (![...cited].some((id) => hasRowWith(byId.get(id)?.summary, values))) {
+		if (![...cited.values()].some((item) => hasRowWith(item.summary, values))) {
 			return reject(`parameters ${together.join(", ")} do not occur together in one row of the cited evidence`);
 		}
 	}
@@ -254,5 +270,7 @@ export function validateOutput(input: ValidateInput): ValidatedAnalysis {
 	if (notManaged) return reject(notManaged);
 	const allowlisted = allowlistedReason(template, parameters, input.items);
 	if (allowlisted) return reject(allowlisted);
+	const signal = template === "T2_custom_rule_path_signal" ? signalReason(parameters, cited) : null;
+	if (signal) return reject(signal);
 	return { ...analysis, recommendedTemplate: template, parameters };
 }

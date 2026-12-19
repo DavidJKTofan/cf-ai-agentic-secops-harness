@@ -2,9 +2,11 @@
 // sealed manifests, and the collectors' status rules.
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { sha256Hex, type BrokerRpc, type CaseParams, type ManagedRuleInfo } from "@secops/shared";
+import { sha256Hex, type Approval, type BrokerRpc, type CaseOutcome, type CaseParams, type ManagedRuleInfo, type Proposal } from "@secops/shared";
 import { broker } from "../src/broker.ts";
-import { insertCase } from "../src/cases.ts";
+import { closeCase, insertApproval, insertCase, insertProposal, saveFinding, setApplied } from "../src/cases.ts";
+import { caseHistory } from "../src/collect/case-history.ts";
+import { clientSignals } from "../src/collect/client-signals.ts";
 import type { CollectContext } from "../src/collect/common.ts";
 import { collectImpact } from "../src/collect/impact.ts";
 import { runCollector } from "../src/collect/index.ts";
@@ -358,6 +360,182 @@ describe("collectors", () => {
 		await fakeBroker().__configure(params.zoneId, { fail: { baseline: "[E_POLICY] zone is not in MANAGED_ZONES" } });
 		const [failed] = await runCollector(trafficBaseline, ctx(params), { current: 1, max: 4 });
 		expect(failed).toMatchObject({ id: "ev-traffic-baseline", status: "not_checked" });
+	});
+
+	describe("the case window against the baseline", () => {
+		const rows = (entries: Array<[string, number, number?]>) => entries.map(([clientRequestPath, count, edgeResponseStatus = 200]) => ({ count, dimensions: { clientRequestPath, edgeResponseStatus } }));
+		type Compared = { allTraffic: unknown; paths: Array<Record<string, unknown>> };
+
+		it("compares requests per hour in code, against the 7 days before the window", async () => {
+			const params = await newCase({ window: pastWindow(2) });
+			await fakeBroker().__configure(params.zoneId, {
+				// 168 hours: /api/login at 10 an hour, / at 100 an hour.
+				baseline: rows([["/", 16_800], ["/api/login", 1_000], ["/api/login", 680, 401]]),
+				// 2 hours: /api/login at 505 an hour, / as usual, and a path never seen before.
+				windowTraffic: rows([["/api/login", 1_010, 401], ["/", 200], ["/new", 40, 404]]),
+			});
+			const [item] = await trafficBaseline.collect(ctx(params));
+			const compared = item!.summary.windowVsBaseline as Compared;
+			expect(compared.paths).toEqual([
+				{ path: PATH, requestsInWindow: 1_010, perHourInWindow: 505, perHourInBaseline: 10, timesBaseline: 50.5 },
+				{ path: "/", requestsInWindow: 200, perHourInWindow: 100, perHourInBaseline: 100, timesBaseline: 1 },
+				// The baseline listed every group, so a path missing from it had no requests. No ratio: it would be infinite.
+				{ path: "/new", requestsInWindow: 40, perHourInWindow: 20, perHourInBaseline: 0, timesBaseline: null },
+			]);
+			expect(compared.allTraffic).toEqual({ perHourInWindow: 625, perHourInBaseline: 110, timesBaseline: 5.68 });
+
+			const calls = (await fakeBroker().__calls(params.zoneId)).filter((c) => c.method === "trafficBaseline").map((c) => c.window!);
+			const start = Date.parse(params.window.start);
+			expect(calls).toEqual([{ start: new Date(start - 7 * 86_400_000).toISOString(), end: params.window.start }, params.window]);
+			expect(item!.raw).toMatchObject({ baseline: { total: 18_480 }, window: { total: 1_250 } });
+		});
+
+		it("says a path's normal rate is unknown, not zero, when the baseline's list was cut at 100 groups", async () => {
+			const params = await newCase();
+			await fakeBroker().__configure(params.zoneId, {
+				baseline: rows(Array.from({ length: 150 }, (_, i) => [`/p${i}`, 1_000 - i])),
+				windowTraffic: rows([["/p0", 100], ["/rare", 50]]),
+			});
+			const [item] = await trafficBaseline.collect(ctx(params));
+			const compared = item!.summary.windowVsBaseline as Compared;
+			expect(compared.paths[0]).toMatchObject({ path: "/p0", perHourInBaseline: 6, timesBaseline: 8.4 });
+			expect(compared.paths[1]).toMatchObject({ path: "/rare", perHourInWindow: 25, perHourInBaseline: null, timesBaseline: null });
+		});
+
+		it("keeps the baseline and says why when the window's own traffic cannot be read, after retrying", async () => {
+			const params = await newCase();
+			const baseline = rows([["/", 500]]);
+			await fakeBroker().__configure(params.zoneId, { baseline, fail: { windowTraffic: "[E_RETRYABLE] Cloudflare API returned 429" } });
+			await expect(runCollector(trafficBaseline, ctx(params), { current: 1, max: 4 })).rejects.toThrow(/E_RETRYABLE/);
+			const [item] = await runCollector(trafficBaseline, ctx(params), { current: 4, max: 4 });
+			expect(item).toMatchObject({ status: "match", summary: { totalRequests: 500, windowVsBaseline: null, windowVsBaselineReason: expect.stringContaining("was not checked: [E_RETRYABLE]") } });
+		});
+	});
+
+	describe("client signals", () => {
+		const event = (count: number, dims: Record<string, string | number>) => ({
+			count,
+			dimensions: { action: "log", clientRequestHTTPHost: HOST, clientRequestPath: PATH, ja4: JA4, botScore: 50, verifiedBotCategory: "", wafAttackScoreClass: "clean", ...dims },
+		});
+		const events = [
+			event(700, { botScore: 2 }),
+			event(200, { clientRequestPath: "/", botScore: 1, verifiedBotCategory: "Search Engine Crawler" }),
+			event(60, { clientRequestPath: "/upload", action: "block", wafAttackScoreClass: "attack" }),
+			event(40, { botScore: 0 }),
+		];
+
+		it("separates verified bots from likely automated clients, and lists WAF attack scores, by host, path and action", async () => {
+			const params = await newCase();
+			await fakeBroker().__configure(params.zoneId, { events });
+			const [bots, waf] = await clientSignals.collect(ctx(params));
+			expect(bots).toMatchObject({
+				id: "ev-client-bots",
+				status: "match",
+				summary: {
+					totalEvents: 1_000,
+					// A verified bot's score is low too; it is counted as a verified bot only. Score 0 is "not scored".
+					lowScoreEvents: 700,
+					lowScoreShare: 0.7,
+					lowScore: [{ host: HOST, path: PATH, ja4: JA4, action: "log", count: 700, share: 0.7 }],
+					verifiedBotsEvents: 200,
+					verifiedBots: [{ host: HOST, path: "/", verifiedBotCategory: "Search Engine Crawler", action: "log", count: 200, share: 0.2 }],
+				},
+			});
+			expect(waf).toMatchObject({ id: "ev-waf-attack-score", status: "match", summary: { attackScoreEvents: 60, attackScore: [{ host: HOST, path: "/upload", action: "block", count: 60, share: 0.06 }] } });
+		});
+
+		it("keeps a low bot score seen over plain HTTP, which has no JA4", async () => {
+			const params = await newCase();
+			await fakeBroker().__configure(params.zoneId, { events: [event(30, { botScore: 1, ja4: "" }), event(10, { botScore: 1, clientRequestPath: "" })] });
+			const [bots] = await clientSignals.collect(ctx(params));
+			expect(bots!.summary).toMatchObject({ lowScoreEvents: 40, lowScore: [{ host: HOST, path: PATH, action: "log", count: 30, share: 0.75 }] });
+			expect((bots!.summary.lowScore as object[])[0]).not.toHaveProperty("ja4");
+		});
+
+		it("loses only the signal a zone cannot read, and never claims absence for one nobody carried", async () => {
+			const params = await newCase();
+			await fakeBroker().__configure(params.zoneId, { events: [event(5, {})], fail: { bots: "[E_UPSTREAM] zone does not have access to the field botScore" } });
+			const items = await clientSignals.collect(ctx(params));
+			expect(items.map((i) => [i.id, i.status])).toEqual([
+				["ev-client-bots", "not_checked"],
+				["ev-waf-attack-score", "no_match"],
+			]);
+			expect(items[0]!.reason).toContain("does not have access to the field botScore");
+		});
+
+		it("retries a rate limit while the step has attempts left", async () => {
+			const params = await newCase();
+			await fakeBroker().__configure(params.zoneId, { events, fail: { waf_attack: "[E_RETRYABLE] Cloudflare API returned 429" } });
+			await expect(runCollector(clientSignals, ctx(params), { current: 1, max: 4 })).rejects.toThrow(/E_RETRYABLE/);
+			expect((await runCollector(clientSignals, ctx(params), { current: 4, max: 4 })).map((i) => i.status)).toEqual(["match", "not_checked"]);
+		});
+	});
+
+	describe("case history", () => {
+		const APPROVER = "bob@example.com";
+
+		async function closedCase(zoneId: string, outcome: CaseOutcome, decision?: "approve" | "reject", overrides: Partial<CaseParams> = {}) {
+			const params = await newCase({ zoneId, ...overrides });
+			if (decision) {
+				const id = crypto.randomUUID();
+				const proposal: Proposal = {
+					id, caseId: params.caseId, zoneId, phase: "http_ratelimit", rulesetId: "1".repeat(32), ruleId: null, stage: "log", operation: "create_rule",
+					template: "T1_ratelimit_fingerprint_path", parameters: { host: HOST, path: PATH, fingerprint: JA4 }, body: "{}", requestSha256: "a".repeat(64), previousJson: null,
+					rationale: "secret rationale", evidenceIds: [], expectedImpact: "", baselineVersion: "7", dryRunOk: true, dryRunError: null, expiresAt: null,
+					createdAt: new Date().toISOString(), appliedVersion: null, appliedRuleId: null,
+				};
+				await insertProposal(env.DB, proposal);
+				const approval: Approval = { caseId: params.caseId, proposalId: id, stage: "log", decision, requestSha256: proposal.requestSha256, approver: APPROVER, expiresAt: new Date().toISOString(), sig: "s" };
+				await insertApproval(env.DB, params.caseId, approval, "private note", Date.now());
+				if (decision === "approve") {
+					await setApplied(env.DB, id, "8", "9".repeat(32));
+					await storeItem(deps(), params.caseId, 2, draft({ id: "ev-impact", summary: { totalMatches: 37 } }));
+				}
+			}
+			await saveFinding(env.DB, params.caseId, { classification: "credential_attack", claims: [], evidenceIds: [], template: null, parameters: {}, recommendedBy: null, candidates: [] }, Date.now());
+			await closeCase(env.DB, params.caseId, outcome, `rejected by ${APPROVER}`, Date.now());
+			return params;
+		}
+
+		it("lists what people decided about earlier proposals on the zone, and what the rules matched", async () => {
+			const zoneId = newZone();
+			await closedCase(zoneId, "rollback", "approve");
+			await closedCase(zoneId, "not_approved", "reject", { ref: "same-alert" });
+			await closedCase(zoneId, "report_only");
+			await closedCase(newZone(), "block", "approve"); // another zone
+			await closedCase(zoneId, "rollback", undefined, { trigger: "expiry", ref: "expire:x" }); // upkeep, not a finding
+			await newCase({ zoneId }); // still open
+			const [item] = await caseHistory.collect(ctx(await newCase({ zoneId, ref: "same-alert" })));
+			const cases = item!.summary.cases as Array<{ outcome: string; sameReference: boolean; proposed: Record<string, unknown> | null }>;
+			expect(item).toMatchObject({ id: "ev-case-history", source: "case_history", status: "match", summary: { moreCases: false } });
+			const by = Object.fromEntries(cases.map((c) => [c.outcome, c]));
+			expect(Object.keys(by).sort()).toEqual(["not_approved", "report_only", "rollback"]);
+			expect(by.rollback!.proposed).toEqual({ template: "T1_ratelimit_fingerprint_path", parameters: { host: HOST, path: PATH, fingerprint: JA4 }, decision: "approved", deployed: true, matchesInLog: 37 });
+			expect(by.not_approved).toMatchObject({ sameReference: true, proposed: { decision: "rejected", deployed: false, matchesInLog: null } });
+			expect(by.report_only).toMatchObject({ sameReference: false, proposed: null });
+		});
+
+		it("never holds an earlier classification, a note, a reason, or who decided", async () => {
+			const zoneId = newZone();
+			await closedCase(zoneId, "not_approved", "reject");
+			const params = await newCase({ zoneId });
+			const [item] = await caseHistory.collect(ctx(params));
+			expect(item!.status).toBe("match");
+			expect(JSON.stringify(item)).not.toMatch(/credential_attack|classification|private note|rationale|rejected by|@example\.com/);
+			// D1 accepts the new source.
+			await storeItem(deps(), params.caseId, 1, item!);
+			expect((await getItem(env.DB, params.caseId, 1, "ev-case-history"))?.source).toBe("case_history");
+		});
+
+		it("is no_match on a zone without closed cases, and says when there are more than 20", async () => {
+			const zoneId = newZone();
+			const params = await newCase({ zoneId });
+			expect((await caseHistory.collect(ctx(params)))[0]).toMatchObject({ status: "no_match", summary: { cases: [] } });
+			for (let i = 0; i < 21; i++) await closedCase(zoneId, "report_only", undefined, { ref: `r${i}` });
+			const [item] = await caseHistory.collect(ctx(params));
+			expect(item!.summary.cases).toHaveLength(20);
+			expect(item!.summary.moreCases).toBe(true);
+		});
 	});
 
 	it("records every phase as not_checked when the rules collector fails, not only one", async () => {

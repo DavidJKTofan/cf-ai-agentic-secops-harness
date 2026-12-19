@@ -179,6 +179,36 @@ describe("GraphQL reads", () => {
 		expect(await broker.trafficBaseline({ zoneId: ZONES[0]!, window })).toMatchObject({ available: false, reason: "unexpected GraphQL response shape" });
 	});
 
+	it("reads each client signal with its own fixed query, counting only the events it names", async () => {
+		const row = { count: 700, dimensions: { clientRequestHTTPHost: "shop.example.com", clientRequestPath: "/api/login", ja4: "t13d1516h2_8daaf6152771_e5627efa2ab1", action: "log" } };
+		api.graphqlResponse = { data: { viewer: { zones: [{ events: [{ count: 1000 }], lowScore_total: [{ count: 720 }], lowScore: [row, { count: "bad" }], verifiedBots_total: [], verifiedBots: [] }] } }, errors: null };
+		const bots = await broker.clientSignals({ zoneId: ZONES[0]!, window, signal: "bots" });
+		expect(bots).toMatchObject({ available: true, request: expect.stringMatching(/^POST \/graphql firewallEventsAdaptiveGroups\(bots\) /) });
+		expect(bots.body).toEqual({ events: 1000, groups: { lowScore: { total: 720, rows: [row] }, verifiedBots: { total: 0, rows: [] } } });
+		const query = api.graphqlCalls[0]!.query;
+		// A score of 0 is "not scored", and a verified bot is never counted as a low score.
+		expect(query).toMatch(/lowScore: firewallEventsAdaptiveGroups\(limit: \$limit, filter: \{[^}]*botScore_geq: 1, botScore_lt: 30, verifiedBotCategory: ""/);
+		expect(query).toMatch(/verifiedBots: firewallEventsAdaptiveGroups\(limit: \$limit, filter: \{[^}]*verifiedBotCategory_neq: ""/);
+		// The WAF attack score is a query of its own: a zone without Bot Management still gets it.
+		expect(query).not.toContain("wafAttackScoreClass");
+		expect(api.graphqlCalls[0]!.variables).toEqual({ zoneTag: ZONES[0], start: new Date(window.start).toISOString(), end: new Date(window.end).toISOString(), limit: 10 });
+
+		api.graphqlResponse = { data: { viewer: { zones: [{ events: [{ count: 1000 }], attackScore_total: [{ count: 3 }], attackScore: [] }] } }, errors: null };
+		expect((await broker.clientSignals({ zoneId: ZONES[0]!, window, signal: "waf_attack" })).body).toEqual({ events: 1000, groups: { attackScore: { total: 3, rows: [] } } });
+		expect(api.graphqlCalls[1]!.query).toMatch(/attackScore: [^\n]*wafAttackScoreClass: "attack"/);
+		expect(api.graphqlCalls[1]!.query).not.toMatch(/botScore|verifiedBotCategory/);
+	});
+
+	it("refuses an unknown client signal before any request, and reports a missing entitlement as unavailable", async () => {
+		for (const signal of ["other", "constructor", "", null]) {
+			await expect(broker.clientSignals({ zoneId: ZONES[0]!, window, signal: signal as "bots" })).rejects.toThrow(/\[E_INVALID\]/);
+		}
+		await expect(broker.clientSignals({ zoneId: "f".repeat(32), window, signal: "bots" })).rejects.toThrow(/\[E_POLICY\]/);
+		expect(api.graphqlCalls).toEqual([]);
+		api.graphqlResponse = { data: null, errors: [{ message: "zone does not have access to the field botScore" }] };
+		expect(await broker.clientSignals({ zoneId: ZONES[0]!, window, signal: "bots" })).toMatchObject({ available: false, reason: "zone does not have access to the field botScore" });
+	});
+
 	it("records GraphQL errors as unavailable with the API's message", async () => {
 		api.graphqlResponse = { data: null, errors: [{ message: "zone does not have access to the field ja4" }] };
 		const result = await broker.securityEvents({ zoneId: ZONES[0]!, window });

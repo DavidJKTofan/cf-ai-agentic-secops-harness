@@ -76,6 +76,15 @@ const EVENT_DIMENSIONS = ["action", "source", "ruleId", "clientIP", "clientAsn",
 /** Dimensions read in a top list's rows besides its own, as in SECURITY_EVENT_TOP_DETAILS. */
 const TOP_DETAILS = { ruleId: ["source"] };
 
+/** The client signal groupings, as in CLIENT_SIGNAL_GROUPS, and the events each one counts. */
+const SIGNAL_GROUPS = {
+	bots: {
+		lowScore: { dims: ["clientRequestHTTPHost", "clientRequestPath", "ja4", "action"], has: (d) => d.botScore >= 1 && d.botScore < 30 && !d.verifiedBotCategory },
+		verifiedBots: { dims: ["clientRequestHTTPHost", "clientRequestPath", "verifiedBotCategory", "action"], has: (d) => Boolean(d.verifiedBotCategory) },
+	},
+	waf_attack: { attackScore: { dims: ["clientRequestHTTPHost", "clientRequestPath", "action"], has: (d) => d.wafAttackScoreClass === "attack" } },
+};
+
 /** The joint groupings, as in SECURITY_EVENT_JOINT_GROUPS. */
 const JOINT_GROUPS = {
 	hostPathJa4: ["clientRequestHTTPHost", "clientRequestPath", "ja4", "action"],
@@ -115,6 +124,16 @@ function eventsBody(rows) {
 	const joint = {};
 	for (const [name, dims] of Object.entries(JOINT_GROUPS)) joint[name] = groupBy(rows, dims, 10);
 	return { total, top, joint };
+}
+
+/** The broker's clientSignals body for one signal, from the scenario's events. */
+function signalsBody(rows, signal) {
+	const count = (list) => list.reduce((sum, r) => sum + r.count, 0);
+	const groups = Object.entries(SIGNAL_GROUPS[signal]).map(([name, g]) => {
+		const matching = rows.filter((r) => g.has(r.dimensions ?? {}));
+		return [name, { total: count(matching), rows: groupBy(matching, g.dims, 10) }];
+	});
+	return { events: count(rows), groups: Object.fromEntries(groups) };
 }
 
 /**
@@ -244,9 +263,19 @@ export default class FakeBroker extends WorkerEntrypoint {
 
 	async trafficBaseline(query) {
 		const z = zone(query.zoneId);
-		z.calls.push({ method: "trafficBaseline" });
-		maybeFail(z, "baseline");
-		return read("graphql:httpRequestsAdaptiveGroups", baselineBody(z.scenario.baseline ?? [], z.scenario.baselineTotal));
+		z.calls.push({ method: "trafficBaseline", window: query.window });
+		// The collector reads two windows: the 7 days before the case window, and the case window.
+		const isBaseline = Date.parse(query.window.end) - Date.parse(query.window.start) === 7 * 86_400_000;
+		maybeFail(z, isBaseline ? "baseline" : "windowTraffic");
+		const body = isBaseline ? baselineBody(z.scenario.baseline ?? [], z.scenario.baselineTotal) : baselineBody(z.scenario.windowTraffic ?? []);
+		return read("graphql:httpRequestsAdaptiveGroups", body);
+	}
+
+	async clientSignals(query) {
+		const z = zone(query.zoneId);
+		z.calls.push({ method: "clientSignals", signal: query.signal, window: query.window });
+		maybeFail(z, query.signal);
+		return read(`graphql:firewallEventsAdaptiveGroups(${query.signal})`, signalsBody(z.scenario.events ?? [], query.signal));
 	}
 
 	async ruleMatches(query) {
