@@ -36,9 +36,51 @@ The project uses the [`cf` CLI](https://developers.cloudflare.com/cf/) and a `cl
 - **Models never write rules.** A new kind of change is a template in `propose/templates/`, its parameters in `catalog.ts`, and the keys it needs in the broker's `policy.ts`. Code renders every expression.
 - **One write path.** [`write.ts`](workers/cf-api/src/write.ts) sends every write: POST or PATCH, never PUT or DELETE, only harness rules, only with a valid signed approval for the exact request, after a matching dry run.
 - **`not_checked` is not `no_match`.** A source that could not be read is recorded as `not_checked` with the reason, never dropped.
-- **Defaults fail closed.** A new setting defaults to the safe value, is read from a `SECOPS_*` build variable, appears in DEPLOYMENT.md's Configuration table and is passed through `.github/workflows/deploy.yml` (a test checks both).
+- **Defaults fail closed.** A new setting defaults to the safe value, is read from a `SECOPS_*` build variable, and is documented everywhere [Settings](#settings) lists (tests check it).
 - **RPC contracts stay compatible.** [`contracts.ts`](packages/shared/src/contracts.ts) crosses service bindings, and the Workers deploy one at a time (broker, orchestrator, gateway). Add optional fields; never rename or remove one in the same deploy.
 - **No secrets in the repository.** Secrets go in with `npx cf workers secrets update`. `.env*` and `.dev.vars` stay untracked; only the `.example` files are committed.
+
+## Settings
+
+Every setting is a build variable named `SECOPS_*`. It takes this path:
+
+1. The shell, from the untracked `.env.deploy` (template: [`.env.deploy.example`](.env.deploy.example)), or GitHub variables in the Deploy workflow.
+2. The Worker's `cloudflare.config.ts`: `NAME: bindings.text(setting("SECOPS_NAME", "<default>"))`. Unset and empty both mean the default.
+3. The deployed Worker, as a variable **without** the `SECOPS_` prefix: `SECOPS_AI_CLAIM_CHECK_MODEL` is `AI_CLAIM_CHECK_MODEL` on `secops-orchestrator`.
+4. Code that validates it once: `settings.ts` in the orchestrator and the broker, `env` in the gateway. The Workflow reads its settings in its first step, so a running case never sees a change.
+
+| Variable | Default | Sets |
+|---|---|---|
+| `SECOPS_MANAGED_ZONES` | empty | Zones the broker may read and change |
+| `SECOPS_ACCOUNT_ID` | empty | Account for Intel, Threat Events and dashboard links |
+| `SECOPS_BROKER_MODE` | `read_only` | `read_only`, `dry_run` or `apply` |
+| `SECOPS_MAX_CHANGES_PER_ZONE_PER_HOUR` | `3` | Change budget per zone |
+| `SECOPS_MAX_ACTIVE_RULES_PER_PHASE` | `10` | Cap on enabled harness rules |
+| `SECOPS_AI_GATEWAY_ID` | `secops` | AI Gateway for every model call |
+| `SECOPS_AI_MODEL` | `@cf/meta/llama-3.3-70b-instruct-fp8-fast` | The specialists' model |
+| `SECOPS_AI_REASONING_EFFORT` | empty | Reasoning effort; empty is the model's own default |
+| `SECOPS_AI_CLAIM_CHECK_MODEL` | empty | The [claim check](ARCHITECTURE.md#the-claim-check)'s model; empty is **off** |
+| `SECOPS_PROPOSALS_ENABLED` | `false` | Whether cases may propose changes |
+| `SECOPS_ALLOWED_TEMPLATES` | empty | Templates a case may propose |
+| `SECOPS_APPROVERS` | empty | Who may decide; empty is anyone Access admits |
+| `SECOPS_FOUR_EYES` | `true` | Whoever opened a case cannot approve it |
+| `SECOPS_APPROVAL_TIMEOUT` | `24 hours` | Wait for the first decision |
+| `SECOPS_OBSERVATION_WINDOW` | `1 hour` | Time a rule runs in Log |
+| `SECOPS_PROMOTION_TIMEOUT` | `72 hours` | Wait for Block or roll back |
+| `SECOPS_RULE_TTL_DAYS` | `14` | Days until a rule's expiry case |
+| `SECOPS_T1_REQUESTS` | `30` | T1: requests per period |
+| `SECOPS_T1_PERIOD` | `60` | T1: period, in seconds |
+| `SECOPS_T1_TIMEOUT` | `600` | T1: block time, in seconds |
+| `SECOPS_GATEWAY_HOSTNAME` | empty | The gateway's custom domain |
+| `SECOPS_TEAM_DOMAIN` | empty | Access team domain |
+| `SECOPS_ACCESS_AUD` | empty | Access application AUD; empty refuses every UI request |
+| `SECOPS_SCHEDULED_ZONES` | empty | Zones for the weekly review |
+| `SECOPS_NOTIFY_FORMAT` | `text` | Notification format |
+| `SECOPS_RETENTION_DAYS` | `180` | Days closed cases are kept; `0` is forever |
+
+[DEPLOYMENT.md](DEPLOYMENT.md#configuration) has the accepted values and what each one changes. To add a setting: add it to the Worker's config with a safe default, validate it where it is read, and add it to DEPLOYMENT.md, this table, `.env.deploy.example` and `deploy.yml`. `test/architecture` fails when one of them is missing or names another default.
+
+**The claim check is off by default, and on in production.** The maintainer's deployment sets `SECOPS_AI_CLAIM_CHECK_MODEL=@cf/cloudflare/clef-2` in its own `.env.deploy`. Keep the default off in code: turning it on sends claims and evidence to a second model, which is each deployment's choice. To deploy production, load `.env.deploy` first. The GitHub Deploy workflow would use the defaults, because the repository sets no `SECOPS_*` variables.
 
 ## Cloudflare best practices, as they apply here
 

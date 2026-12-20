@@ -7,7 +7,7 @@
 // comes back only ever marks a claim for the reader. It is not accurate enough for more:
 // on this repository's own examples (eval/claims.json) it is sometimes confidently wrong.
 // Types only, so scripts/eval-claim-check.mjs can run this file in Node as it is.
-import type { Claim, EvidenceFact } from "@secops/shared";
+import type { CaseWindow, Claim, EvidenceFact } from "@secops/shared";
 
 /** The decision models this request format fits. The value of SECOPS_AI_CLAIM_CHECK_MODEL is one of them. */
 export const CLAIM_CHECK_MODELS = ["@cf/cloudflare/clef-2", "@cf/cloudflare/clef"] as const;
@@ -33,7 +33,8 @@ export const DEFINITIONS = {
 } as const;
 
 export interface ClaimCheckRequest {
-	state: { definitions: typeof DEFINITIONS; evidence: EvidenceFact[] };
+	/** The case window, because claims refer to it ("inside the case window") and not every item holds it. */
+	state: { case_window: CaseWindow; definitions: typeof DEFINITIONS; evidence: EvidenceFact[] };
 	questions: Record<string, unknown>;
 }
 
@@ -43,11 +44,12 @@ const questionId = (index: number) => `claim_${index}`;
  * One question per claim, over only the items those claims cite. Returns a reason instead
  * when the request would be too large to be read whole.
  */
-export function buildClaimCheck(claims: readonly Claim[], facts: readonly EvidenceFact[]): ClaimCheckRequest | { reason: string } {
+export function buildClaimCheck(claims: readonly Claim[], facts: readonly EvidenceFact[], window: CaseWindow): ClaimCheckRequest | { reason: string } {
 	if (claims.length > MAX_QUESTIONS) return { reason: `${claims.length} claims are more than one request can ask about (${MAX_QUESTIONS})` };
 	const cited = new Set(claims.flatMap((c) => c.evidence_ids));
 	const request: ClaimCheckRequest = {
 		state: {
+			case_window: window,
 			definitions: DEFINITIONS,
 			evidence: facts.filter((f) => cited.has(f.id)).map(({ id, source, status, summary }) => ({ id, source, status, summary })),
 		},

@@ -17,6 +17,7 @@ This repository is the reference implementation of the article [Defending Agains
 | File | Read it to |
 |---|---|
 | README.md (this file) | Learn what the harness does, what it needs, and run it locally |
+| [`.env.deploy.example`](.env.deploy.example) | Copy it to `.env.deploy` and fill in your settings: every variable with its default |
 | [DEPLOYMENT.md](DEPLOYMENT.md) | Deploy it, configure it (every `SECOPS_*` setting, API tokens, secrets, notifications), roll it out, and operate it (retention, backup) |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Understand the design: what the model sees, each stage, the rule templates, where the data lives, the [repository layout and a code tour](ARCHITECTURE.md#repository-layout-and-code-tour), and the test behind each guarantee |
 | [AGENTS.md](AGENTS.md) | Change the code: commands, invariants, Cloudflare best practices, troubleshooting |
@@ -117,7 +118,7 @@ The model never writes a rule or an expression. It may only name one of four fix
 A fresh deploy changes nothing:
 
 - **Broker:** `BROKER_MODE=read_only` and no managed zones, so every read is refused and collectors record `not_checked`.
-- **Orchestrator:** proposals are off (`report_only`), no templates are allowed, and four-eyes is on.
+- **Orchestrator:** proposals are off (`report_only`), no templates are allowed, four-eyes is on, and the claim check is off, so only one model sees your data.
 - **Gateway:** it has no hostname, and with no Access audience configured every UI request is refused. No zones are scheduled.
 - **Retention:** the daily upkeep deletes closed cases 180 days after they closed (`SECOPS_RETENTION_DAYS`; `0` keeps them), and nobody can delete cases from the UI until you list admins. Deleting a case never changes a zone.
 

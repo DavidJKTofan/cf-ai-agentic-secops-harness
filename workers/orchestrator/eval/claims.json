@@ -3,6 +3,10 @@
 	"sets": [
 		{
 			"name": "login",
+			"window": {
+				"start": "2026-12-01T00:00:00Z",
+				"end": "2026-12-01T01:00:00Z"
+			},
 			"evidence": [
 				{
 					"id": "ev-security-events",
@@ -633,6 +637,10 @@
 		},
 		{
 			"name": "cms",
+			"window": {
+				"start": "2026-12-07T00:00:00Z",
+				"end": "2026-12-14T00:00:00Z"
+			},
 			"evidence": [
 				{
 					"id": "ev-security-events",

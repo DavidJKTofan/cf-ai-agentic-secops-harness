@@ -6,6 +6,7 @@ dist/
 !.dev.vars.example
 .env*
 !.env.example
+!.env.deploy.example
 *.log
 .DS_Store
 coverage/

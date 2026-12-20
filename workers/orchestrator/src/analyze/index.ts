@@ -107,7 +107,7 @@ export async function checkClaims(
 	ai: ModelRunner,
 	deps: StoreDeps,
 	settings: { gatewayId: string; model: string },
-	caseId: string,
+	{ caseId, window }: Pick<CaseParams, "caseId" | "window">,
 	version: number,
 	specialist: string,
 	attempt: Attempt,
@@ -115,7 +115,7 @@ export async function checkClaims(
 	const claims = (await listAnalyses(deps.db, caseId, version)).find((a) => a.specialist === specialist)?.claims ?? [];
 	if (claims.length === 0) return [];
 	const skipped = (reason: string) => claims.map((): ClaimCheck => ({ model: settings.model, supported: null, reason }));
-	const request = buildClaimCheck(claims, toFacts(await listItems(deps.db, caseId, version)));
+	const request = buildClaimCheck(claims, toFacts(await listItems(deps.db, caseId, version)), window);
 	if ("reason" in request) return skipped(request.reason);
 	let raw: string;
 	try {
