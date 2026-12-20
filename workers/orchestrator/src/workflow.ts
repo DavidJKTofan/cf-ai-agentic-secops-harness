@@ -181,16 +181,16 @@ export class SecOpsCase extends WorkflowEntrypoint<Env, CaseParams> {
 	 * The claim check for one specialist, or nothing when it is off. A step that fails or
 	 * times out is logged and the case goes on without it: advice never fails a case.
 	 */
-	private async claimCheck(step: WorkflowStep, ai: ModelRunner, settings: CaseSettings, caseId: string, specialist: string): Promise<ClaimCheck[]> {
+	private async claimCheck(step: WorkflowStep, ai: ModelRunner, settings: CaseSettings, params: CaseParams, specialist: string): Promise<ClaimCheck[]> {
 		// Settings stored by a case that started before this setting existed have no value.
 		const model = settings.aiClaimCheckModel;
 		if (!model) return [];
 		try {
 			return await step.do(`check claims ${specialist}`, CLAIM_CHECK_STEP, (ctx) =>
-				checkClaims(ai, this.deps, { gatewayId: settings.aiGatewayId, model }, caseId, 1, specialist, attempts(ctx, CLAIM_CHECK_STEP)),
+				checkClaims(ai, this.deps, { gatewayId: settings.aiGatewayId, model }, params, 1, specialist, attempts(ctx, CLAIM_CHECK_STEP)),
 			);
 		} catch (err) {
-			log.warn("claim check skipped", { caseId, specialist, error: errorMessage(err) });
+			log.warn("claim check skipped", { caseId: params.caseId, specialist, error: errorMessage(err) });
 			return [];
 		}
 	}
@@ -235,7 +235,7 @@ export class SecOpsCase extends WorkflowEntrypoint<Env, CaseParams> {
 				await step.do(`validate ${specialist.name}`, STORE_STEP, () =>
 					validateSpecialist(deps, caseId, 1, specialist, output, settings.aiModel, Date.now()),
 				);
-				return [specialist.name, await this.claimCheck(step, ai, settings, caseId, specialist.name)] as const;
+				return [specialist.name, await this.claimCheck(step, ai, settings, params, specialist.name)] as const;
 			}),
 		);
 		const checks: ClaimChecks = Object.fromEntries(checked);

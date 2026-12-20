@@ -216,20 +216,39 @@ describe("safe defaults (a fresh clone changes nothing)", () => {
 		expect(stderr).toContain("SECOPS_AI_CLAIM_CHECK_MODEL must be empty (off) or one of");
 	});
 
-	it("passes every build setting through the GitHub deploy and documents it in DEPLOYMENT.md", () => {
-		const names = new Set<string>();
+	it("passes every build setting through the GitHub deploy, and documents it with its real default", () => {
+		const defaults = new Map<string, string>();
 		for (const dir of Object.values(WORKERS)) {
-			for (const m of readFileSync(join(root, dir, "cloudflare.config.ts"), "utf8").matchAll(/setting\("(SECOPS_[A-Z0-9_]+)"/g)) names.add(m[1]!);
+			const config = readFileSync(join(root, dir, "cloudflare.config.ts"), "utf8");
+			for (const m of config.matchAll(/setting\("(SECOPS_[A-Z0-9_]+)",\s*(?:"([^"]*)")?/g)) {
+				// A default that is not a literal (ACCESS_AUD, simulated in development) is empty in a deployment.
+				const value = m[2] ?? "";
+				if (defaults.has(m[1]!)) expect(value, `${m[1]} has one default in every Worker`).toBe(defaults.get(m[1]!));
+				defaults.set(m[1]!, value);
+			}
 		}
 		// Local development only: the deploy script refuses to run with it set.
-		names.delete("SECOPS_DEV_ACCESS_EMAIL");
-		expect(names.size).toBeGreaterThan(20);
-		const workflow = readFileSync(join(root, ".github/workflows/deploy.yml"), "utf8");
-		const docs = readFileSync(join(root, "DEPLOYMENT.md"), "utf8");
-		for (const name of names) {
+		defaults.delete("SECOPS_DEV_ACCESS_EMAIL");
+		expect(defaults.size).toBeGreaterThan(20);
+
+		const read = (file: string) => readFileSync(join(root, file), "utf8");
+		const workflow = read(".github/workflows/deploy.yml");
+		/** The table rows of one Markdown file: variable to its cells. */
+		const rows = (file: string) => new Map([...read(file).matchAll(/^\| `(SECOPS_[A-Z0-9_]+)` \| (.*) \|$/gm)].map((m) => [m[1]!, m[2]!.split(" | ")]));
+		const deployment = rows("DEPLOYMENT.md");
+		const agents = rows("AGENTS.md");
+		for (const [name, value] of defaults) {
+			const shown = value === "" ? "empty" : `\`${value}\``;
 			expect(workflow, `${name} in deploy.yml`).toContain(`${name}: \${{ vars.${name} }}`);
-			expect(docs, `${name} in DEPLOYMENT.md's Configuration table`).toMatch(new RegExp(`^\\| \`${name}\` \\|`, "m"));
+			expect(deployment.get(name)?.[1], `${name}'s default in DEPLOYMENT.md`).toBe(shown);
+			expect(agents.get(name)?.[0], `${name}'s default in AGENTS.md`).toBe(shown);
 		}
+		expect([...agents.keys()].sort(), "AGENTS.md documents no setting that does not exist").toEqual([...defaults.keys()].sort());
+
+		// The template lists every setting once, and sets none: an account's values never land here.
+		const template = [...read(".env.deploy.example").matchAll(/^([A-Z][A-Z0-9_]*)=(.*)$/gm)].map((m) => [m[1]!, m[2]!]);
+		expect(template.map(([name]) => name).sort()).toEqual(["CLOUDFLARE_ACCOUNT_ID", ...defaults.keys()].sort());
+		expect(template.filter(([, value]) => value !== "")).toEqual([]);
 	});
 
 	it("retries notifications for the hour DEPLOYMENT.md promises", () => {

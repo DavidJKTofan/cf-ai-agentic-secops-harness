@@ -18,7 +18,7 @@ How to deploy the harness to your account, configure it, roll it out one stage a
 Check the [Requirements](README.md#requirements) first.
 
 1. Sign in: `npx cf auth login` (or set `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` in CI). If your login can see more than one account, set `CLOUDFLARE_ACCOUNT_ID` too.
-2. Set the [build variables](#configuration) for your account in your shell or CI. They are read when each Worker is built, so nothing account-specific is committed.
+2. Set the [build variables](#configuration) for your account: copy [`.env.deploy.example`](.env.deploy.example) to `.env.deploy`, which Git ignores, fill it in and load it. They are read when each Worker is built, so nothing account-specific is committed.
 3. Check everything without uploading anything:
 
    ```bash
@@ -53,36 +53,82 @@ Check the [Requirements](README.md#requirements) first.
 
 ## Configuration
 
-Build variables (set when building; unset or empty means the default):
+Every setting is a **build variable** whose name starts with `SECOPS_`. `npm run deploy` reads it from your shell when it builds the Workers, and bakes the value into the version it uploads. An unset or empty variable means the default, and every default is the safe choice: a fresh deploy changes nothing.
+
+**Where to set them.** Keep them in `.env.deploy`, which Git ignores. Start from the template, which lists every variable:
+
+```bash
+cp .env.deploy.example .env.deploy
+```
+
+Then load the file and deploy:
+
+```bash
+set -a; source .env.deploy; set +a; npm run deploy
+```
+
+The GitHub workflow does not read that file. It takes the same names from the repository's GitHub variables.
+
+**Where to see them.** On the deployed Worker the name has no `SECOPS_` prefix: `SECOPS_AI_CLAIM_CHECK_MODEL` becomes the variable `AI_CLAIM_CHECK_MODEL` of `secops-orchestrator`, in the dashboard under the Worker's **Settings › Variables and Secrets**. `SECOPS_GATEWAY_HOSTNAME` is the exception: it becomes the gateway's custom domain. Do not change a value in the dashboard: the next deploy replaces it. A running case keeps the settings it started with.
+
+Secrets are not in this list. See [Secrets](#secrets).
+
+#### Zones and changes
 
 | Variable | Worker | Default | Meaning |
 |---|---|---|---|
 | `SECOPS_MANAGED_ZONES` | broker | empty | Comma-separated zone IDs the harness may read and change. They are the zones **New Zero Wire case** offers; to add one, add its ID here, give the API tokens access to it, and redeploy |
 | `SECOPS_ACCOUNT_ID` | broker, gateway | empty | Needed for Intel and Threat Events reads. The gateway uses it only so dashboard links open this account directly instead of the account picker |
-| `SECOPS_BROKER_MODE` | broker | `read_only` | `read_only` → `dry_run` → `apply` |
+| `SECOPS_BROKER_MODE` | broker | `read_only` | What the broker may do. `read_only` refuses every dry run and write. `dry_run` also dry-runs proposals and rehearses approvals, and writes nothing. `apply` writes approved rules. Any other value means `read_only`. See [Rollout](#rollout) |
 | `SECOPS_MAX_CHANGES_PER_ZONE_PER_HOUR` | broker | `3` | Change budget per zone (at most 20); rollbacks are always allowed |
 | `SECOPS_MAX_ACTIVE_RULES_PER_PHASE` | broker | `10` | The most enabled harness rules one zone may hold in one phase (at most 50; `0` allows no new rule). A new rule past it is refused until one is rolled back; promotions and rollbacks are always allowed. Keep it under your plan's quota (Business allows 5 rate limiting rules) |
-| `SECOPS_AI_GATEWAY_ID` | orchestrator | `secops` | AI Gateway for every model call |
-| `SECOPS_AI_MODEL` | orchestrator | `@cf/meta/llama-3.3-70b-instruct-fp8-fast` | Must support [JSON Mode](https://developers.cloudflare.com/workers-ai/features/json-mode/); reasoning models such as `@cf/deepseek-ai/deepseek-v4.1-flash-1017` and `@cf/zai-org/glm-5.3` work too. A decision model such as Clef does not: it answers with probabilities and cannot write claims |
+
+#### AI models
+
+| Variable | Worker | Default | Meaning |
+|---|---|---|---|
+| `SECOPS_AI_GATEWAY_ID` | orchestrator | `secops` | The name of the AI Gateway every model call goes through. It must exist in the account |
+| `SECOPS_AI_MODEL` | orchestrator | `@cf/meta/llama-3.3-70b-instruct-fp8-fast` | The model the specialists use. It must support [JSON Mode](https://developers.cloudflare.com/workers-ai/features/json-mode/); reasoning models such as `@cf/deepseek-ai/deepseek-v4.1-flash-1017` and `@cf/zai-org/glm-5.3` work too. A decision model such as Clef does not: it answers with probabilities and cannot write claims |
 | `SECOPS_AI_REASONING_EFFORT` | orchestrator | empty | `reasoning_effort` for reasoning models; empty means the model's default (`high` for DeepSeek V4.1 Flash, `max` for GLM 5.3). Set `low` for DeepSeek V4.1 Flash: it uses roughly half the tokens. Reasoning is spent from the 16,384-token output budget, and at `high` a specialist can use all of it on a question its evidence leaves open. `none` is faster, but validation drops more of its claims. An analysis rejected with "stopped at its 16384-token output limit" means the effort is too high |
-| `SECOPS_AI_CLAIM_CHECK_MODEL` | orchestrator | empty | Empty turns the [claim check](#claim-check) off. `@cf/cloudflare/clef-2` or `@cf/cloudflare/clef` turns it on: that model compares each validated claim with the evidence it cites and marks the ones it doubts. Any other value stops the deploy, and every case if it got past it |
+| `SECOPS_AI_CLAIM_CHECK_MODEL` | orchestrator | empty | Turns on the [claim check](#claim-check): a second model compares each validated claim with the evidence it cites, and the case page marks the ones it doubts. It only advises. Empty: off, and no second model sees anything. `@cf/cloudflare/clef-2` or `@cf/cloudflare/clef`: on, with that model. Any other value stops the deploy, and every case if it got past it |
+
+#### Proposals and approvals
+
+| Variable | Worker | Default | Meaning |
+|---|---|---|---|
 | `SECOPS_PROPOSALS_ENABLED` | orchestrator | `false` | `false` means report only. `true` needs `SECOPS_APPROVERS` and `SECOPS_ALLOWED_TEMPLATES`: the deploy script refuses without them |
 | `SECOPS_ALLOWED_TEMPLATES` | orchestrator | empty | Comma-separated full template IDs, for example `T1_ratelimit_fingerprint_path`; see [Rule templates](ARCHITECTURE.md#rule-templates). An unknown ID stops the deploy, and every case if it got past it |
-| `SECOPS_OBSERVATION_WINDOW` | orchestrator | `1 hour` | How long a rule runs in Log before the next decision. At most 7 days: the broker reads at most 7 days of matches |
+| `SECOPS_APPROVERS` | gateway | empty | Comma-separated emails allowed to decide; empty means anyone Access admits. Others see the case but no decision forms |
+| `SECOPS_FOUR_EYES` | orchestrator, gateway | `true` | Whoever opened a case cannot approve it. It covers Zero Wire cases, which a person opens; alert, scheduled and expiry cases are opened by the harness, so one approver suffices for them either way. The gateway reads it only to show the right hint |
 | `SECOPS_APPROVAL_TIMEOUT` | orchestrator | `24 hours` | No decision in time means no. At most 7 days: the broker keeps a dry run for 7 days |
+| `SECOPS_OBSERVATION_WINDOW` | orchestrator | `1 hour` | How long a rule runs in Log before the next decision. At most 7 days: the broker reads at most 7 days of matches |
 | `SECOPS_PROMOTION_TIMEOUT` | orchestrator | `72 hours` | No decision in time leaves the rule in Log. At most 7 days |
 | `SECOPS_RULE_TTL_DAYS` | orchestrator | `14` | After this many days (1–90), the daily check proposes disabling the rule |
 | `SECOPS_T1_REQUESTS` | orchestrator | `30` | T1's threshold: requests per period, per fingerprint per data center (1–1000000) |
 | `SECOPS_T1_PERIOD` | orchestrator | `60` | T1's counting period in seconds; one of the [periods the API accepts](https://developers.cloudflare.com/waf/rate-limiting-rules/parameters/) (10, 15, 20, 30, 40, 45, 60, 90, 120, 180, 240, 300, 480, 600, 900, 1200, 1800, 2400, 3600, 65535, 86400; your plan may allow fewer, and the dry run refuses the rest) |
 | `SECOPS_T1_TIMEOUT` | orchestrator | `600` | How long T1 blocks a fingerprint once promoted, in seconds; same values as the period |
-| `SECOPS_FOUR_EYES` | orchestrator, gateway | `true` | Whoever opened a case cannot approve it. It covers Zero Wire cases, which a person opens; alert, scheduled and expiry cases are opened by the harness, so one approver suffices for them either way. The gateway reads it only to show the right hint |
-| `SECOPS_RETENTION_DAYS` | orchestrator | `180` | Delete closed cases, with their evidence, this many days after they closed (1–3650). `0` means never. See [Retention](#retention) |
+
+#### Gateway, schedule and retention
+
+| Variable | Worker | Default | Meaning |
+|---|---|---|---|
 | `SECOPS_GATEWAY_HOSTNAME` | gateway | empty | Custom domain for the gateway; empty means no public hostname |
-| `SECOPS_TEAM_DOMAIN` | gateway | empty | Access team domain |
+| `SECOPS_TEAM_DOMAIN` | gateway | empty | Your Access team domain, for example `yourteam.cloudflareaccess.com`. Empty refuses every UI request |
 | `SECOPS_ACCESS_AUD` | gateway | empty | Access application AUD tag; empty refuses every UI request |
 | `SECOPS_SCHEDULED_ZONES` | gateway | empty | Zones for the weekly review (Mondays 06:00 UTC) |
-| `SECOPS_APPROVERS` | gateway | empty | Comma-separated emails allowed to decide; empty means anyone Access admits. Others see the case but no decision forms |
 | `SECOPS_NOTIFY_FORMAT` | gateway | `text` | `text` posts `{"text": …}` for Slack, Google Chat or Mattermost; `json` adds the structured fields. A Discord webhook URL always gets Discord's format. See [Notifications](#notifications) |
+| `SECOPS_RETENTION_DAYS` | orchestrator | `180` | Delete closed cases, with their evidence, this many days after they closed (1–3650). `0` means never. See [Retention](#retention) |
+
+#### Read by scripts only
+
+These never reach a Worker.
+
+| Variable | Read by | Meaning |
+|---|---|---|
+| `CLOUDFLARE_ACCOUNT_ID` | `cf`, so every deploy, `npm run dev` and `npm run eval:claims` | The account to use. Needed when your login can see more than one |
+| `CLOUDFLARE_API_TOKEN` | `cf` | Signs in without a browser, as CI does. Leave it unset when you use `npx cf auth login` |
+| `SECOPS_SECRETS_FILE_CF_API`, `SECOPS_SECRETS_FILE_GATEWAY` | `npm run deploy` | Paths of the two dotenv files that hold the secrets of the first deploy (step 4 above) |
+| `SECOPS_DEV_ACCESS_EMAIL` | `npm run dev` | The simulated Access identity, `analyst@example.com` by default. The deploy script refuses to run while it is set |
 
 ### API tokens
 
@@ -159,7 +205,7 @@ The claim check is an optional second look at what the specialists say, for the 
    npm run eval:claims
    ```
 
-2. Set `SECOPS_AI_CLAIM_CHECK_MODEL` and deploy. Your AI Gateway's rules, such as DLP, apply to these requests too. A check that is refused shows as "not reviewed", with the reason, and the case goes on.
+2. Set `SECOPS_AI_CLAIM_CHECK_MODEL=@cf/cloudflare/clef-2` in `.env.deploy` and [deploy](#configuration). The case page of the next case then says "Claim check" under its claims. Your AI Gateway's rules, such as DLP, apply to these requests too. A check that is refused shows as "not reviewed", with the reason, and the case goes on.
 3. After about 10 cases (some 300 claims), read every marked claim and 50 unmarked ones against their evidence. Keep the check if at least half of the marks are right and they point at mistakes you would have missed. Otherwise set the variable empty again.
 
 Do not use its probabilities to decide anything automatically. They are not calibrated on your cases, and the check is sometimes confidently wrong.

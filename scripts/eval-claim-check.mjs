@@ -26,8 +26,8 @@ if (unknown.length > 0) {
 }
 
 /** Asks one model about one set, in one request, and prints every miss with its probability. */
-function evaluate(model, { name, evidence, claims }) {
-	const request = buildClaimCheck(claims, evidence);
+function evaluate(model, { name, window, evidence, claims }) {
+	const request = buildClaimCheck(claims, evidence, window);
 	if ("reason" in request) throw new Error(request.reason);
 	const body = JSON.stringify({ model: model.split("/").at(-1), ...request });
 	const output = execFileSync("npx", ["cf", "ai", "run", model, "-q", "--body", body], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });

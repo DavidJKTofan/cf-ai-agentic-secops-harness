@@ -18,6 +18,7 @@ const MODEL = "@cf/cloudflare/clef-2";
 const claim = (text: string, evidence_ids: string[]): Claim => ({ text, assertion: "present", evidence_ids, confidence: "high" });
 const fact = (id: string, summary: Record<string, unknown> = { n: 1 }): EvidenceFact => ({ id, source: "security_analytics", status: "match", summary });
 const answer = (...supported: number[]) => ({ model: "clef-2", answers: Object.fromEntries(supported.map((noul, i) => [`claim_${i}`, { type: "noul", noul }])), usage: { input_tokens: 10, output_tokens: 0 } });
+const WINDOW = { start: "2026-12-19T08:00:00.000Z", end: "2026-12-20T08:00:00.000Z" };
 const deps = () => ({ db: env.DB, bucket: env.EVIDENCE });
 
 const analysis = (claims: Claim[], overrides: Partial<ValidatedAnalysis> = {}): ValidatedAnalysis => ({
@@ -36,15 +37,18 @@ const analysis = (claims: Claim[], overrides: Partial<ValidatedAnalysis> = {}): 
 describe("the request", () => {
 	it("asks one yes/no question per claim, over only the items the claims cite, and only their facts", () => {
 		const stored = { ...fact("ev-a"), r2Key: "cases/x", sha256: "s", request: "POST /graphql", collectedAt: "" };
-		const request = buildClaimCheck([claim("One.", ["ev-a"]), claim("Two.", ["ev-a", "ev-b"])], [stored, fact("ev-b"), fact("ev-uncited")]) as ClaimCheckRequest;
+		const request = buildClaimCheck([claim("One.", ["ev-a"]), claim("Two.", ["ev-a", "ev-b"])], [stored, fact("ev-b"), fact("ev-uncited")], WINDOW) as ClaimCheckRequest;
 		expect(request.state.evidence).toEqual([fact("ev-a"), fact("ev-b")]);
+		// "Inside the case window" cannot be judged without it. Nothing else of the case is sent.
+		expect(request.state.case_window).toEqual(WINDOW);
+		expect(Object.keys(request.state).sort()).toEqual(["case_window", "definitions", "evidence"]);
 		expect(Object.keys(request.questions)).toEqual(["claim_0", "claim_1"]);
 		expect(request.questions.claim_1).toMatchObject({ type: "noul", instructions: { claim: "Two.", cited_evidence_ids: ["ev-a", "ev-b"] } });
 	});
 
 	it("goes through AI Gateway with the model, the state and the questions, and no tools", async () => {
 		const run = vi.fn().mockResolvedValue(answer(0.9));
-		const request = buildClaimCheck([claim("One.", ["ev-a"])], [fact("ev-a")]) as ClaimCheckRequest;
+		const request = buildClaimCheck([claim("One.", ["ev-a"])], [fact("ev-a")], WINDOW) as ClaimCheckRequest;
 		expect(JSON.parse(await callClaimCheck({ run }, "secops", MODEL, { caseId: "c1", specialist: "traffic" }, request))).toEqual(answer(0.9));
 		const [model, inputs, options] = run.mock.calls[0]!;
 		expect(model).toBe(MODEL);
@@ -55,9 +59,9 @@ describe("the request", () => {
 
 	it("is not sent when the models would silently cut the evidence", () => {
 		const large = fact("ev-a", { text: "x".repeat(MAX_CHECK_BYTES) });
-		expect(buildClaimCheck([claim("One.", ["ev-a"])], [large])).toEqual({ reason: expect.stringMatching(/too large to compare in one request/) });
+		expect(buildClaimCheck([claim("One.", ["ev-a"])], [large], WINDOW)).toEqual({ reason: expect.stringMatching(/too large to compare in one request/) });
 		// Only cited items count.
-		expect(buildClaimCheck([claim("One.", ["ev-b"])], [large, fact("ev-b")])).toHaveProperty("questions");
+		expect(buildClaimCheck([claim("One.", ["ev-b"])], [large, fact("ev-b")], WINDOW)).toHaveProperty("questions");
 	});
 
 	it("fits the evaluation sets, whose claims cite evidence that exists", () => {
@@ -65,7 +69,7 @@ describe("the request", () => {
 		for (const set of evaluation.sets) {
 			const ids = set.evidence.map((e) => e.id);
 			for (const c of set.claims) for (const id of c.evidence_ids) expect(ids, c.text).toContain(id);
-			expect(buildClaimCheck(set.claims as unknown as Claim[], set.evidence as unknown as EvidenceFact[])).toHaveProperty("questions");
+			expect(buildClaimCheck(set.claims as unknown as Claim[], set.evidence as unknown as EvidenceFact[], set.window)).toHaveProperty("questions");
 		}
 	});
 });
@@ -101,7 +105,7 @@ describe("checkClaims", () => {
 		await saveAnalysis(env.DB, params.caseId, analysis(claims), null, Date.now());
 		return params;
 	}
-	const check = (run: () => Promise<unknown>, caseId: string, current = 1) => checkClaims({ run }, deps(), { gatewayId: "g", model: MODEL }, caseId, 1, "traffic", { current, max: 2 });
+	const check = (run: () => Promise<unknown>, caseId: string, current = 1) => checkClaims({ run }, deps(), { gatewayId: "g", model: MODEL }, { caseId, window: WINDOW }, 1, "traffic", { current, max: 2 });
 
 	it("returns a result per claim and keeps the raw answer under the case, so deleting the case removes it", async () => {
 		const { caseId, openedBy } = await stored([claim("One.", ["ev-a"]), claim("Two.", ["ev-a"])]);
